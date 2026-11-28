@@ -15,7 +15,9 @@ use Patronato\Negocio\Services\TurnoService;
 use Patronato\Persistencia\Models\Guardia;
 use Patronato\Persistencia\Models\Incidencia;
 use Patronato\Persistencia\Models\User;
+use Patronato\Presentacion\Requests\FiltrarIncidenciasRequest;
 use Patronato\Presentacion\Requests\RegistrarIncidenciaRequest;
+use Symfony\Component\HttpFoundation\Response as RespuestaHttp;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class IncidenciaController extends Controller
@@ -27,18 +29,39 @@ class IncidenciaController extends Controller
     ) {}
 
     /**
-     * Incidencias del residencial con el catálogo de tipos
+     * Incidencias del residencial con el catálogo de tipos; sin fechas muestra todas
      */
-    public function index(Request $request): Response
+    public function index(FiltrarIncidenciasRequest $request): Response
     {
-        $tipoId = $request->integer('tipo') ?: null;
-        $urgentes = $request->boolean('urgentes');
+        $residencialId = (int) $request->user()->residencial_id;
+        $filtros = $request->filtros();
 
         return Inertia::render('vigilancia/incidencias', [
-            'tipo' => $tipoId,
-            'urgentes' => $urgentes,
-            'incidencias' => $this->incidencias->listado($tipoId, $urgentes),
+            'tipo' => $filtros['tipo_id'],
+            'urgentes' => $filtros['urgentes'],
+            'desde' => $filtros['desde'],
+            'hasta' => $filtros['hasta'],
+            'guardia' => $filtros['guardia_id'],
+            'incidencias' => $this->incidencias->listado($residencialId, $filtros),
             'tipos' => $this->tipos->listado(),
+            'guardias' => $this->incidencias->guardias($residencialId),
+        ]);
+    }
+
+    /**
+     * Descarga las incidencias en PDF o Excel con los mismos filtros, sin fotos
+     */
+    public function exportar(FiltrarIncidenciasRequest $request, string $formato): RespuestaHttp
+    {
+        /** @var User $usuario */
+        $usuario = $request->user();
+
+        $archivo = $this->incidencias->exportar($usuario, $request->filtros(), $formato);
+
+        return response($archivo['contenido'], 200, [
+            'Content-Type' => $archivo['tipo'],
+            'Content-Disposition' => 'attachment; filename="'.$archivo['nombre'].'"',
+            'Cache-Control' => 'private, no-store',
         ]);
     }
 

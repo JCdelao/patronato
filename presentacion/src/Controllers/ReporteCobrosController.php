@@ -5,6 +5,7 @@ namespace Patronato\Presentacion\Controllers;
 use Inertia\Inertia;
 use Inertia\Response;
 use Patronato\Negocio\Services\ReporteCobrosService;
+use Patronato\Persistencia\Models\User;
 use Patronato\Presentacion\Requests\FiltrarReporteCobrosRequest;
 use Symfony\Component\HttpFoundation\Response as RespuestaHttp;
 
@@ -37,7 +38,10 @@ class ReporteCobrosController extends Controller
      */
     public function exportar(FiltrarReporteCobrosRequest $request, string $formato): RespuestaHttp
     {
-        $archivo = $this->reportes->exportar($request->filtros($this->reportes->fechasPredeterminadas()), $formato);
+        /** @var User $usuario */
+        $usuario = $request->user();
+
+        $archivo = $this->reportes->exportar($usuario, $request->filtros($this->reportes->fechasPredeterminadas()), $formato);
 
         return response($archivo['contenido'], 200, [
             'Content-Type' => $archivo['tipo'],

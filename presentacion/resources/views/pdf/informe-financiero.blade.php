@@ -25,6 +25,8 @@
     </style>
 </head>
 <body>
+    @include('pdf.partials.encabezado-reporte')
+
     <h1>Informe financiero · {{ $informe->titulo }}</h1>
     <div class="filtros">
         {{ $informe->residencial }} · Del {{ $fecha($informe->desde) }} al {{ $fecha($informe->hasta) }}

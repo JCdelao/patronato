@@ -9,10 +9,15 @@ use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
+use InvalidArgumentException;
 use Patronato\Negocio\Notificaciones\IncidenciaUrgente;
+use Patronato\Negocio\Reportes\ExportadorIncidencias;
+use Patronato\Negocio\Reportes\ExportadorIncidenciasExcel;
+use Patronato\Negocio\Reportes\ExportadorIncidenciasPdf;
 use Patronato\Persistencia\Models\Guardia;
 use Patronato\Persistencia\Models\Incidencia;
 use Patronato\Persistencia\Models\User;
+use Patronato\Persistencia\Repositorios\GuardiaRepositorio;
 use Patronato\Persistencia\Repositorios\IncidenciaRepositorio;
 use Patronato\Persistencia\Repositorios\TurnoRepositorio;
 use Patronato\Persistencia\Repositorios\UsuarioRepositorio;
@@ -30,7 +35,11 @@ use Throwable;
  * - La urgente se avisa por correo a quienes administran la vigilancia; si el
  *   correo falla, la incidencia queda registrada igual.
  *
+ * - Los filtros por tipo y guardia solo admiten los del residencial; las fechas son días de Honduras.
+ * - La exportación lleva los mismos datos que la pantalla, sin las fotos.
+ *
  * @phpstan-type IncidenciaDatos array{id: int, tipo: string, guardia: string, descripcion: string, ocurrida_en: string, urgente: bool, tiene_foto: bool}
+ * @phpstan-type FiltrosIncidencias array{tipo_id: int|null, urgentes: bool, desde: string|null, hasta: string|null, guardia_id: int|null}
  */
 class IncidenciaService
 {
@@ -53,23 +62,137 @@ class IncidenciaService
     // Minutos de tolerancia por la diferencia entre el reloj del teléfono y el del servidor
     private const TOLERANCIA_MINUTOS = 5;
 
+    public const FORMATOS = ['pdf', 'excel'];
+
+    /**
+     * Nombre del reporte en la auditoría de exportaciones
+     */
+    public const REPORTE = 'incidencias';
+
     public function __construct(
         private IncidenciaRepositorio $incidencias,
         private TurnoRepositorio $turnos,
         private UsuarioRepositorio $usuarios,
         private Transaccion $transaccion,
         private AuditoriaService $auditoria,
+        private GuardiaRepositorio $guardias,
+        private TipoIncidenciaService $tipos,
+        private ExportadorIncidenciasPdf $pdf,
+        private ExportadorIncidenciasExcel $excel,
+        private ExportacionReportesService $exportacion,
     ) {}
 
     /**
-     * Incidencias del residencial, de la más reciente a la más antigua
+     * Incidencias del residencial, de la más reciente a la más antigua; sin fechas trae todas
      *
+     * @param  FiltrosIncidencias  $filtros
      * @return LengthAwarePaginator<int, IncidenciaDatos>
      */
-    public function listado(?int $tipoId, bool $soloUrgentes): LengthAwarePaginator
+    public function listado(int $residencialId, array $filtros): LengthAwarePaginator
     {
-        return $this->incidencias->paginar($tipoId, $soloUrgentes, self::POR_PAGINA)
+        return $this->incidencias->paginar($residencialId, $this->consulta($filtros), self::POR_PAGINA)
             ->through(fn (Incidencia $incidencia): array => $this->datos($incidencia));
+    }
+
+    /**
+     * Guardias del residencial para el filtro, incluidos los inactivos
+     *
+     * @return list<array{id: int, nombre: string}>
+     */
+    public function guardias(int $residencialId): array
+    {
+        return $this->guardias->opciones($residencialId);
+    }
+
+    /**
+     * Elige el exportador del formato pedido
+     */
+    public function exportador(string $formato): ExportadorIncidencias
+    {
+        return match ($formato) {
+            'pdf' => $this->pdf,
+            'excel' => $this->excel,
+            default => throw new InvalidArgumentException("Formato no disponible: {$formato}"),
+        };
+    }
+
+    /**
+     * Archivo con las incidencias de los filtros de la pantalla; sin fotos
+     *
+     * @param  FiltrosIncidencias  $filtros
+     * @return array{contenido: string, tipo: string, nombre: string}
+     *
+     * @throws ValidationException si hay más incidencias de las que caben en el archivo
+     */
+    public function exportar(User $usuario, array $filtros, string $formato): array
+    {
+        $residencialId = (int) $usuario->residencial_id;
+        $exportador = $this->exportador($formato);
+        $consulta = $this->consulta($filtros);
+
+        $contenido = $this->exportacion->exportar(
+            $usuario,
+            self::REPORTE,
+            $formato,
+            $filtros,
+            $this->incidencias->contar($residencialId, $consulta),
+            fn (): string => $exportador->exportar([
+                'filtros' => $this->nombresDeFiltros($residencialId, $filtros),
+                'incidencias' => array_values($this->incidencias->todas($residencialId, $consulta, ExportacionReportesService::MAXIMO_REGISTROS)
+                    ->map(fn (Incidencia $incidencia): array => $this->datos($incidencia))
+                    ->all()),
+            ], $this->exportacion->encabezado($usuario)),
+        );
+
+        $rango = ($filtros['desde'] ?? 'todo').'_'.($filtros['hasta'] ?? 'todo');
+
+        return [
+            'contenido' => $contenido,
+            'tipo' => $exportador->tipoContenido(),
+            'nombre' => "incidencias-{$rango}.".$exportador->extension(),
+        ];
+    }
+
+    /**
+     * Filtros para la consulta: las fechas son días completos de Honduras en UTC
+     *
+     * @param  FiltrosIncidencias  $filtros
+     * @return array{tipo_id: int|null, urgentes: bool, desde: string|null, hasta: string|null, guardia_id: int|null}
+     */
+    private function consulta(array $filtros): array
+    {
+        return [
+            ...$filtros,
+            'desde' => $filtros['desde'] === null ? null : CarbonImmutable::parse($filtros['desde'], TurnoService::ZONA_LOCAL)->startOfDay()->utc()->format('Y-m-d H:i:s'),
+            'hasta' => $filtros['hasta'] === null ? null : CarbonImmutable::parse($filtros['hasta'], TurnoService::ZONA_LOCAL)->addDay()->startOfDay()->utc()->format('Y-m-d H:i:s'),
+        ];
+    }
+
+    /**
+     * Filtros con los nombres del tipo y del guardia para mostrarlos en el archivo
+     *
+     * @param  FiltrosIncidencias  $filtros
+     * @return array{desde: string|null, hasta: string|null, tipo: string, guardia: string, urgentes: bool}
+     */
+    private function nombresDeFiltros(int $residencialId, array $filtros): array
+    {
+        $nombre = function (array $opciones, ?int $id, string $vacio): string {
+            foreach ($opciones as $opcion) {
+                if ($opcion['id'] === $id) {
+                    return $opcion['nombre'];
+                }
+            }
+
+            return $vacio;
+        };
+
+        return [
+            'desde' => $filtros['desde'],
+            'hasta' => $filtros['hasta'],
+            'tipo' => $nombre($this->tipos->listado(), $filtros['tipo_id'], 'Todos'),
+            'guardia' => $nombre($this->guardias($residencialId), $filtros['guardia_id'], 'Todos'),
+            'urgentes' => $filtros['urgentes'],
+        ];
     }
 
     /**

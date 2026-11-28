@@ -61,13 +61,17 @@ Route::middleware(['auth', 'verified'])
             Route::get('estado-de-cuenta/{vivienda}', [EstadoCuentaController::class, 'show'])->whereNumber('vivienda')->name('estado-cuenta.show');
         });
 
-        // Estado de cuenta en PDF con su propio permiso; no requiere cobros.ver
+        // Estado de cuenta en PDF y en Excel con su propio permiso; no requiere cobros.ver
         Route::middleware("can:permiso,'estado_cuenta_pdf','ver'")->group(function () {
             Route::get('estado-de-cuenta-pdf', [EstadoCuentaPdfController::class, 'index'])->name('estado-cuenta-pdf.index');
             Route::get('estado-de-cuenta-pdf/{vivienda}', [EstadoCuentaPdfController::class, 'descargar'])
                 ->whereNumber('vivienda')
                 ->middleware('throttle:20,1')
                 ->name('estado-cuenta-pdf.descargar');
+            Route::get('estado-de-cuenta-pdf/{vivienda}/excel', [EstadoCuentaPdfController::class, 'excel'])
+                ->whereNumber('vivienda')
+                ->middleware('throttle:20,1')
+                ->name('estado-cuenta-pdf.excel');
         });
 
         // Registrar transferencias no da permiso de cobrar en efectivo (cobros.registrar)

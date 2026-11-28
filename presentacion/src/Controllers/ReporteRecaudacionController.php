@@ -7,6 +7,7 @@ use Inertia\Response;
 use Patronato\Negocio\Services\ReporteRecaudacionService;
 use Patronato\Persistencia\Models\User;
 use Patronato\Presentacion\Requests\FiltrarRecaudacionRequest;
+use Symfony\Component\HttpFoundation\Response as RespuestaHttp;
 
 class ReporteRecaudacionController extends Controller
 {
@@ -32,6 +33,23 @@ class ReporteRecaudacionController extends Controller
                 'agrupar' => $filtros['agrupacion'],
             ],
             'reporte' => $reporte->paraPantalla(),
+        ]);
+    }
+
+    /**
+     * Descarga el reporte en PDF o Excel con los mismos filtros
+     */
+    public function exportar(FiltrarRecaudacionRequest $request, string $formato): RespuestaHttp
+    {
+        /** @var User $usuario */
+        $usuario = $request->user();
+
+        $archivo = $this->reportes->exportar($usuario, $request->filtros($this->reportes->fechasPredeterminadas()), $formato);
+
+        return response($archivo['contenido'], 200, [
+            'Content-Type' => $archivo['tipo'],
+            'Content-Disposition' => 'attachment; filename="'.$archivo['nombre'].'"',
+            'Cache-Control' => 'private, no-store',
         ]);
     }
 }

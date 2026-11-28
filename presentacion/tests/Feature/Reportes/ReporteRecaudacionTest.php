@@ -1,11 +1,16 @@
 <?php
 
+use Carbon\CarbonImmutable;
 use Database\Seeders\RolesSeeder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Inertia\Testing\AssertableInertia;
+use Patronato\Negocio\Contratos\GeneradorPdf;
 use Patronato\Negocio\Eventos\PagoAnulado;
 use Patronato\Negocio\Eventos\PagoConfirmado;
+use Patronato\Negocio\Reportes\RecaudacionTextos;
+use Patronato\Negocio\Reportes\ReporteRecaudacion;
+use Patronato\Persistencia\Models\Auditoria;
 use Patronato\Persistencia\Models\Caja;
 use Patronato\Persistencia\Models\Pago;
 use Patronato\Persistencia\Models\Residencial;
@@ -540,4 +545,371 @@ test('an account without a residential cannot see the report', function () {
     $sinResidencial = User::factory()->create(['residencial_id' => null, 'rol_id' => ($this->rol)('tesorero')]);
 
     ($this->reporte)([], $sinResidencial)->assertForbidden();
+});
+
+// Exportación
+
+describe('export', function () {
+    beforeEach(function () {
+        $this->exportar = fn (string $formato, array $consulta = [], ?User $usuario = null) => $this->actingAs($usuario ?? $this->tesorero)
+            ->get(route('reportes.recaudacion.exportar', ['formato' => $formato, ...$consulta]));
+
+        // Guarda lo que recibe la plantilla en lugar de dibujar el PDF
+        $this->espia = function (): object {
+            $espia = new class implements GeneradorPdf
+            {
+                public ?ReporteRecaudacion $reporte = null;
+
+                public string $html = '';
+
+                public int $llamadas = 0;
+
+                public function generar(string $vista, array $datos): string
+                {
+                    $this->llamadas++;
+                    $this->reporte = $datos['reporte'];
+                    $this->html = view($vista, $datos)->render();
+
+                    return '%PDF-simulado';
+                }
+            };
+
+            $this->app->instance(GeneradorPdf::class, $espia);
+
+            return $espia;
+        };
+
+        // Un pago confirmado en cada uno de los días pedidos desde el 1 de enero de 2010
+        $this->dias = function (int $desde, int $hasta): void {
+            $inicio = CarbonImmutable::parse('2010-01-01');
+
+            foreach (array_chunk(range($desde, $hasta), 500) as $bloque) {
+                DB::table('pagos')->insert(array_map(fn (int $dia): array => [
+                    'residencial_id' => $this->residencial->id,
+                    'vivienda_id' => $this->casa->id,
+                    'forma_pago' => Pago::EFECTIVO,
+                    'estado' => Pago::CONFIRMADO,
+                    'origen' => 'migracion',
+                    'monto' => '1.00',
+                    'fecha_pago' => $inicio->addDays($dia - 1)->toDateString(),
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ], $bloque));
+            }
+        };
+    });
+
+    test('the report is exported to PDF and Excel with the right type, name and no cache', function () {
+        ($this->espia)();
+
+        ($this->exportar)('pdf')
+            ->assertOk()
+            ->assertHeader('Content-Type', 'application/pdf')
+            ->assertHeader('Content-Disposition', 'attachment; filename="recaudacion-2026-11-01_2026-11-20.pdf"')
+            ->assertHeader('Cache-Control', 'no-store, private');
+
+        ($this->exportar)('excel')
+            ->assertOk()
+            ->assertHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+            ->assertHeader('Content-Disposition', 'attachment; filename="recaudacion-2026-11-01_2026-11-20.xlsx"')
+            ->assertHeader('Cache-Control', 'no-store, private');
+
+        $this->actingAs($this->tesorero)->get('/reportes/recaudacion/exportar/csv')->assertNotFound();
+    });
+
+    test('the real PDF is generated', function () {
+        $respuesta = ($this->exportar)('pdf')->assertOk();
+
+        expect(substr((string) $respuesta->getContent(), 0, 4))->toBe('%PDF');
+    });
+
+    test('the PDF receives the same report as the screen', function () {
+        $pantalla = ($this->reporte)()->viewData('page')['props']['reporte'];
+        $espia = ($this->espia)();
+
+        ($this->exportar)('pdf')->assertOk();
+
+        expect($espia->reporte)->toBeInstanceOf(ReporteRecaudacion::class)
+            ->and($espia->reporte->paraPantalla())->toBe($pantalla)
+            ->and($espia->html)->toContain('Recaudación confirmada')
+            ->toContain('L 1,945.50')
+            ->toContain('L 1,345.50')
+            ->toContain('Total recaudado (6 pagos)')
+            ->toContain('Por verificar')
+            ->toContain('L 450.00')
+            ->toContain('Anulado')
+            ->toContain('L 999.00')
+            ->toContain('Cobrador: Todos')
+            ->toContain('Agrupado por día')
+            ->not->toContain(RecaudacionTextos::NOTA_COBRADOR);
+    });
+
+    test('the Excel has the same collection, pending and voided blocks as the screen, as numbers', function () {
+        $hojas = leerExcel((string) ($this->exportar)('excel')->getContent());
+
+        // toEqual: Excel guarda 400 y 400.0 igual
+        expect(array_keys($hojas))->toBe(['Recaudación', 'Pendientes', 'Sin efecto', 'Filtros', 'Datos del reporte'])
+            ->and($hojas['Recaudación'])->toEqual([
+                ['Día', 'Pagos', 'Efectivo (L)', 'Transferencia (L)', 'Total (L)'],
+                ['2026-11-01', 1, 120, 0, 120],
+                ['2026-11-02', 2, 750.5, 0, 750.5],
+                ['2026-11-03', 1, 0, 600, 600],
+                ['2026-11-05', 1, 400, 0, 400],
+                ['2026-11-20', 1, 75, 0, 75],
+                ['Total', 6, 1345.5, 600, 1945.5],
+            ])
+            ->and($hojas['Pendientes'])->toEqual([
+                ['Estado', 'Pagos', 'Monto (L)'],
+                ['Por verificar', 1, 300],
+                ['Reportado', 1, 150],
+                ['Total pendiente', 2, 450],
+            ])
+            ->and($hojas['Sin efecto'])->toEqual([
+                ['Estado', 'Pagos', 'Monto (L)'],
+                ['Anulado', 1, 999],
+                ['Rechazado', 1, 80],
+            ])
+            ->and($hojas['Filtros'])->toBe([
+                ['Dato', 'Valor'],
+                ['Desde', '2026-11-01'],
+                ['Hasta', '2026-11-20'],
+                ['Cobrador', 'Todos'],
+                ['Agrupación', 'Día'],
+            ]);
+
+        // Los montos son números con sus decimales
+        expect($hojas['Recaudación'][2][2])->toBe(750.5)
+            ->and($hojas['Recaudación'][6][4])->toBe(1945.5);
+    });
+
+    test('the exports follow the date, collector and grouping filters', function () {
+        // El controlador se conserva entre peticiones: el espía va antes de la primera
+        $espia = ($this->espia)();
+
+        $hojas = leerExcel((string) ($this->exportar)('excel', ['desde' => '2026-10-01', 'hasta' => '2026-11-30', 'cobrador' => $this->marta->id, 'agrupar' => 'mes'])->getContent());
+
+        // Marta: 700 de octubre y 500 + 250.50 de noviembre; sin transferencias ni pendientes
+        expect($hojas['Recaudación'])->toEqual([
+            ['Mes', 'Pagos', 'Efectivo (L)', 'Transferencia (L)', 'Total (L)'],
+            ['2026-10', 1, 700, 0, 700],
+            ['2026-11', 2, 750.5, 0, 750.5],
+            ['Total', 3, 1450.5, 0, 1450.5],
+        ])
+            ->and($hojas['Pendientes'][3])->toEqual(['Total pendiente', 0, 0])
+            ->and($hojas['Filtros'])->toBe([
+                ['Dato', 'Valor'],
+                ['Desde', '2026-10-01'],
+                ['Hasta', '2026-11-30'],
+                ['Cobrador', 'Marta'],
+                ['Agrupación', 'Mes'],
+                ['Nota', RecaudacionTextos::NOTA_COBRADOR],
+            ]);
+
+        ($this->exportar)('pdf', ['desde' => '2025-01-01', 'hasta' => '2026-11-20', 'agrupar' => 'anio'])->assertOk();
+
+        expect(array_column($espia->reporte->periodos, 'periodo'))->toBe(['2025', '2026'])
+            ->and($espia->reporte->totales['total'])->toBe('2895.50')
+            ->and($espia->html)->toContain('Agrupado por año');
+
+        ($this->exportar)('pdf', ['cobrador' => $this->marta->id])->assertOk();
+
+        expect($espia->html)->toContain('Cobrador: Marta')
+            ->toContain(RecaudacionTextos::NOTA_COBRADOR)
+            ->toContain('Con un cobrador elegido no se muestran pendientes');
+    });
+
+    test('the exported files carry the residential, the user and the Honduras date and time', function () {
+        // 03:30 en UTC del 21 todavía es el 20 en Honduras
+        Carbon::setTestNow('2026-11-21 03:30:00');
+        $this->tesorero->forceFill(['name' => 'Tesorera Mejía'])->save();
+
+        $espia = ($this->espia)();
+        ($this->exportar)('pdf')->assertOk();
+
+        expect($espia->html)->toContain('Las Palmas')
+            ->toContain('Generado por Tesorera Mejía el 20 de noviembre de 2026, 21:30 (hora de Honduras)');
+
+        $this->app->forgetInstance(GeneradorPdf::class);
+        $hojas = leerExcel((string) ($this->exportar)('excel')->getContent());
+
+        expect(array_key_last($hojas))->toBe('Datos del reporte')
+            ->and($hojas['Datos del reporte'])->toBe([
+                ['Dato', 'Valor'],
+                ['Residencial', 'Las Palmas'],
+                ['Generado por', 'Tesorera Mejía'],
+                ['Fecha y hora de generación', '2026-11-20 21:30 (hora de Honduras)'],
+            ]);
+    });
+
+    test('each accepted export leaves one audit record and the screen leaves none', function () {
+        ($this->reporte)(['cobrador' => $this->luis->id, 'agrupar' => 'mes'])->assertOk();
+
+        expect(Auditoria::query()->count())->toBe(0);
+
+        ($this->exportar)('excel', ['cobrador' => $this->luis->id, 'agrupar' => 'mes'])->assertOk();
+
+        $registro = Auditoria::query()->sole();
+
+        expect($registro->modulo)->toBe('reportes')
+            ->and($registro->accion)->toBe('reporte_exportado')
+            ->and($registro->user_id)->toBe($this->tesorero->id)
+            ->and($registro->residencial_id)->toBe($this->residencial->id)
+            ->and($registro->valor_nuevo)->toBe([
+                'reporte' => 'recaudacion',
+                'formato' => 'excel',
+                'filtros' => ['desde' => '2026-11-01', 'hasta' => '2026-11-20', 'cobrador_id' => $this->luis->id, 'agrupacion' => 'mes'],
+                'registros' => 1,
+            ]);
+    });
+
+    test('2000 periods are exported to PDF and Excel and 2001 are rejected, audited and not generated', function () {
+        ($this->dias)(1, 2000);
+
+        // Del 1 de enero de 2010 al 23 de junio de 2015 son 2000 días
+        $rango = ['desde' => '2010-01-01', 'hasta' => '2015-06-23', 'agrupar' => 'dia'];
+
+        $espia = ($this->espia)();
+        ($this->exportar)('pdf', $rango)->assertOk();
+
+        expect($espia->llamadas)->toBe(1)
+            ->and($espia->reporte->periodos)->toHaveCount(2000);
+
+        $hojas = leerExcel((string) ($this->exportar)('excel', $rango)->assertOk()->getContent());
+
+        // Encabezados, 2000 días y el total
+        expect($hojas['Recaudación'])->toHaveCount(2002)
+            ->and(Auditoria::query()->where('accion', 'reporte_exportado')->count())->toBe(2);
+
+        ($this->dias)(2001, 2001);
+        $rango['hasta'] = '2015-06-24';
+
+        foreach (['pdf', 'excel'] as $formato) {
+            $this->actingAs($this->tesorero)
+                ->from(route('reportes.recaudacion.index'))
+                ->get(route('reportes.recaudacion.exportar', ['formato' => $formato, ...$rango]))
+                ->assertRedirect(route('reportes.recaudacion.index'))
+                ->assertSessionHasErrors(['exportar' => 'Hay más de 2000 registros. Reduce el rango de fechas o agrega filtros para exportar.']);
+        }
+
+        $rechazos = Auditoria::query()->where('accion', 'reporte_exportacion_rechazada')->orderBy('id')->get();
+
+        expect($espia->llamadas)->toBe(1)
+            ->and($rechazos->pluck('valor_nuevo.formato')->all())->toBe(['pdf', 'excel'])
+            ->and($rechazos->pluck('valor_nuevo.registros')->all())->toBe([2001, 2001])
+            ->and($rechazos[0]->valor_nuevo['filtros'])->toBe(['desde' => '2010-01-01', 'hasta' => '2015-06-24', 'cobrador_id' => null, 'agrupacion' => 'dia'])
+            ->and(Auditoria::query()->where('accion', 'reporte_exportado')->count())->toBe(2);
+    });
+
+    test('the limit counts the periods of the file, not the payments loaded', function () {
+        // 2001 pagos en un solo mes son una sola fila del archivo
+        ($this->dias)(1, 31);
+        DB::table('pagos')->insert(array_fill(0, 1970, [
+            'residencial_id' => $this->residencial->id,
+            'vivienda_id' => $this->casa->id,
+            'forma_pago' => Pago::EFECTIVO,
+            'estado' => Pago::CONFIRMADO,
+            'origen' => 'migracion',
+            'monto' => '1.00',
+            'fecha_pago' => '2010-01-15',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]));
+
+        $hojas = leerExcel((string) ($this->exportar)('excel', ['desde' => '2010-01-01', 'hasta' => '2010-01-31', 'agrupar' => 'mes'])->assertOk()->getContent());
+
+        expect($hojas['Recaudación'])->toEqual([
+            ['Mes', 'Pagos', 'Efectivo (L)', 'Transferencia (L)', 'Total (L)'],
+            ['2010-01', 2001, 2001, 0, 2001],
+            ['Total', 2001, 2001, 0, 2001],
+        ])
+            ->and(Auditoria::query()->sole()->valor_nuevo['registros'])->toBe(1);
+    });
+
+    test('only users with the view reports permission can export', function () {
+        foreach (['pdf', 'excel'] as $formato) {
+            $this->get(route('reportes.recaudacion.exportar', ['formato' => $formato]))->assertRedirect(route('login'));
+        }
+
+        ($this->espia)();
+
+        foreach (['pdf', 'excel'] as $formato) {
+            foreach (['cobrador', 'vocal', 'guardia', Rol::SECRETARIO, Rol::RESIDENTE] as $rol) {
+                ($this->exportar)($formato, [], ($this->usuario)($rol))->assertForbidden();
+            }
+
+            $plataforma = User::factory()->create(['residencial_id' => null, 'rol_id' => ($this->rol)(Rol::ADMIN_PLATAFORMA)]);
+            ($this->exportar)($formato, [], $plataforma)->assertForbidden();
+
+            $sinResidencial = User::factory()->create(['residencial_id' => null, 'rol_id' => ($this->rol)('tesorero')]);
+            ($this->exportar)($formato, [], $sinResidencial)->assertForbidden();
+        }
+
+        expect(Auditoria::query()->count())->toBe(0);
+
+        foreach (['tesorero', 'fiscal', Rol::PRESIDENTE] as $rol) {
+            ($this->exportar)('pdf', [], ($this->usuario)($rol))->assertOk();
+        }
+    });
+
+    test('the export only includes and counts payments of the residential of the user', function () {
+        $ajeno = ($this->usuario)('cobrador', $this->otro, ['name' => 'Ajeno']);
+        $casaAjena = ($this->vivienda)($this->otro, 'B-01');
+        ($this->pago)(Pago::EFECTIVO, Pago::CONFIRMADO, '2026-11-09', '9999.00', ['vivienda' => $casaAjena, 'cobrador' => $ajeno]);
+        ($this->pago)(Pago::TRANSFERENCIA, Pago::PENDIENTE_VERIFICACION, '2026-11-09', '8888.00', ['vivienda' => $casaAjena]);
+
+        $hojas = leerExcel((string) ($this->exportar)('excel')->getContent());
+
+        expect(array_column($hojas['Recaudación'], 0))->not->toContain('2026-11-09')
+            ->and(end($hojas['Recaudación']))->toEqual(['Total', 6, 1345.5, 600, 1945.5])
+            ->and(end($hojas['Pendientes']))->toEqual(['Total pendiente', 2, 450])
+            ->and(Auditoria::query()->sole()->valor_nuevo['registros'])->toBe(5)
+            ->and(Auditoria::query()->sole()->residencial_id)->toBe($this->residencial->id);
+
+        // El administrador técnico solo exporta lo de su residencial
+        $hojas = leerExcel((string) ($this->exportar)('excel', [], ($this->usuario)(Rol::ADMIN_TECNICO))->assertOk()->getContent());
+
+        expect(end($hojas['Recaudación']))->toEqual(['Total', 6, 1345.5, 600, 1945.5]);
+
+        // Y no se puede pedir un cobrador de otro residencial
+        ($this->exportar)('excel', ['cobrador' => $ajeno->id])->assertSessionHasErrors(['cobrador' => 'Elige un cobrador del residencial.']);
+    });
+
+    test('exporting only reads: no updates or deletes and a single audit insert', function () {
+        $antes = Pago::query()->withoutGlobalScopes()->orderBy('id')->get()->toArray();
+        $escrituras = [];
+
+        DB::listen(function ($consulta) use (&$escrituras) {
+            if (preg_match('/^\s*(insert|update|delete)\b/i', $consulta->sql) === 1) {
+                $escrituras[] = strtolower($consulta->sql);
+            }
+        });
+
+        ($this->exportar)('excel')->assertOk();
+
+        expect($escrituras)->toHaveCount(1)
+            ->and($escrituras[0])->toStartWith('insert into "auditoria"')
+            ->and(Pago::query()->withoutGlobalScopes()->orderBy('id')->get()->toArray())->toBe($antes);
+    });
+
+    test('the export uses the same state names as the screen', function () {
+        expect(RecaudacionTextos::ESTADOS)->toBe([
+            'confirmado' => 'Confirmado',
+            'pendiente_verificacion' => 'Por verificar',
+            'reportado_por_vecino' => 'Reportado',
+            'anulado' => 'Anulado',
+            'rechazado' => 'Rechazado',
+        ])
+            ->and(RecaudacionTextos::estado(Pago::PENDIENTE_VERIFICACION))->toBe('Por verificar')
+            ->and(RecaudacionTextos::estado('desconocido'))->toBe('desconocido')
+            ->and(RecaudacionTextos::agrupacion('dia'))->toBe('Día')
+            ->and(RecaudacionTextos::agrupacion('mes'))->toBe('Mes')
+            ->and(RecaudacionTextos::agrupacion('anio'))->toBe('Año');
+
+        // Los mismos nombres que usa la pantalla
+        $componente = (string) file_get_contents(resource_path('js/components/finanzas/estado-pago.tsx'));
+
+        foreach (RecaudacionTextos::ESTADOS as $estado => $nombre) {
+            expect($componente)->toContain("{$estado}: '{$nombre}'");
+        }
+    });
 });

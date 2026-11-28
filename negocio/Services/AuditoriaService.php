@@ -3,6 +3,7 @@
 namespace Patronato\Negocio\Services;
 
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Patronato\Persistencia\Models\Auditoria;
@@ -67,13 +68,28 @@ class AuditoriaService
      */
     public function buscar(int $residencialId, array $filtros): LengthAwarePaginator
     {
-        return $this->registros->paginar($residencialId, [
-            'desde' => $filtros['desde'] === null ? null : CarbonImmutable::parse($filtros['desde'], self::ZONA_LOCAL)->startOfDay()->utc(),
-            'hasta' => $filtros['hasta'] === null ? null : CarbonImmutable::parse($filtros['hasta'], self::ZONA_LOCAL)->endOfDay()->utc(),
-            'user_id' => $filtros['user_id'] === null ? null : (int) $filtros['user_id'],
-            'modulo' => $filtros['modulo'],
-            'accion' => $filtros['accion'],
-        ], 25);
+        return $this->registros->paginar($residencialId, $this->consulta($filtros), 25);
+    }
+
+    /**
+     * Cantidad de registros con los mismos filtros de la pantalla, sin cargarlos
+     *
+     * @param  array{desde: string|null, hasta: string|null, user_id: string|null, modulo: string|null, accion: string|null}  $filtros
+     */
+    public function contar(int $residencialId, array $filtros): int
+    {
+        return $this->registros->contar($residencialId, $this->consulta($filtros));
+    }
+
+    /**
+     * Registros con los mismos filtros y orden de la pantalla, hasta el límite indicado
+     *
+     * @param  array{desde: string|null, hasta: string|null, user_id: string|null, modulo: string|null, accion: string|null}  $filtros
+     * @return Collection<int, Auditoria>
+     */
+    public function todos(int $residencialId, array $filtros, int $limite): Collection
+    {
+        return $this->registros->todos($residencialId, $this->consulta($filtros), $limite);
     }
 
     /**
@@ -94,5 +110,22 @@ class AuditoriaService
     public function acciones(int $residencialId): array
     {
         return $this->registros->valoresDe($residencialId, 'accion');
+    }
+
+    /**
+     * Filtros para la consulta: las fechas son días completos de Honduras en UTC
+     *
+     * @param  array{desde: string|null, hasta: string|null, user_id: string|null, modulo: string|null, accion: string|null}  $filtros
+     * @return array{desde: CarbonImmutable|null, hasta: CarbonImmutable|null, user_id: int|null, modulo: string|null, accion: string|null}
+     */
+    private function consulta(array $filtros): array
+    {
+        return [
+            'desde' => $filtros['desde'] === null ? null : CarbonImmutable::parse($filtros['desde'], self::ZONA_LOCAL)->startOfDay()->utc(),
+            'hasta' => $filtros['hasta'] === null ? null : CarbonImmutable::parse($filtros['hasta'], self::ZONA_LOCAL)->endOfDay()->utc(),
+            'user_id' => $filtros['user_id'] === null ? null : (int) $filtros['user_id'],
+            'modulo' => $filtros['modulo'],
+            'accion' => $filtros['accion'],
+        ];
     }
 }

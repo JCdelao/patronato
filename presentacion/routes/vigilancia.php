@@ -2,6 +2,7 @@
 
 use Illuminate\Support\Facades\Route;
 use Patronato\Negocio\Services\BitacoraAccesosService;
+use Patronato\Negocio\Services\IncidenciaService;
 use Patronato\Presentacion\Controllers\AutorizadoFrecuenteController;
 use Patronato\Presentacion\Controllers\BitacoraAccesosController;
 use Patronato\Presentacion\Controllers\EntregaTurnoController;
@@ -72,7 +73,13 @@ Route::middleware(['auth', 'verified'])
             Route::delete('turnos/{turno}', [TurnoController::class, 'quitar'])->whereNumber('turno')->name('turnos.quitar');
         });
 
-        Route::middleware("can:permiso,'incidencias','ver'")->get('incidencias', [IncidenciaController::class, 'index'])->name('incidencias.index');
+        Route::middleware("can:permiso,'incidencias','ver'")->group(function () {
+            Route::get('incidencias', [IncidenciaController::class, 'index'])->name('incidencias.index');
+            Route::get('incidencias/exportar/{formato}', [IncidenciaController::class, 'exportar'])
+                ->whereIn('formato', IncidenciaService::FORMATOS)
+                ->middleware('throttle:20,1')
+                ->name('incidencias.exportar');
+        });
 
         Route::middleware("can:permiso,'tipos_incidencia','registrar'")->group(function () {
             Route::post('tipos-incidencia', [TipoIncidenciaController::class, 'store'])->name('tipos-incidencia.store');

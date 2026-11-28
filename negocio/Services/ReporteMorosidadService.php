@@ -2,6 +2,7 @@
 
 namespace Patronato\Negocio\Services;
 
+use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use Patronato\Negocio\Reportes\ExportadorMorosidad;
 use Patronato\Negocio\Reportes\ExportadorMorosidadExcel;
@@ -36,6 +37,11 @@ class ReporteMorosidadService
 
     public const FORMATOS = ['pdf', 'excel'];
 
+    /**
+     * Nombre del reporte en la auditoría de los rechazos por el límite
+     */
+    public const REPORTE = 'morosidad';
+
     public function __construct(
         private MorosidadRepositorio $morosidad,
         private CargoRepositorio $cargos,
@@ -45,6 +51,7 @@ class ReporteMorosidadService
         private AuditoriaService $auditoria,
         private ExportadorMorosidadPdf $pdf,
         private ExportadorMorosidadExcel $excel,
+        private ExportacionReportesService $exportacion,
     ) {}
 
     /**
@@ -109,15 +116,22 @@ class ReporteMorosidadService
     /**
      * Archivo del reporte en el formato pedido; la exportación queda en la auditoría
      *
+     * Conserva su propia acción de auditoría; solo el rechazo por el límite usa la común.
+     *
      * @return array{contenido: string, tipo: string, nombre: string}
+     *
+     * @throws ValidationException si hay más viviendas de las que caben en el archivo
      */
     public function exportar(User $usuario, string $orden, string $formato): array
     {
         $exportador = $this->exportador($formato);
         $residencialId = (int) $usuario->residencial_id;
+
+        $this->exportacion->comprobarLimite($usuario, self::REPORTE, $formato, ['orden' => $orden], $this->morosidad->contarConSaldoPendiente($residencialId));
+
         $reporte = $this->generar($residencialId, $orden);
 
-        $contenido = $exportador->exportar($reporte);
+        $contenido = $exportador->exportar($reporte, $this->exportacion->encabezado($usuario));
 
         $this->auditoria->registrar($usuario, 'reportes', 'reporte_morosidad_exportado', $this->residenciales->buscar($residencialId), [
             'valor_nuevo' => [

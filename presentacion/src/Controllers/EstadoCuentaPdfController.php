@@ -49,4 +49,23 @@ class EstadoCuentaPdfController extends Controller
             'Cache-Control' => 'private, no-store',
         ]);
     }
+
+    /**
+     * Descarga el estado de cuenta en Excel del mismo rango, con los mismos datos del PDF
+     *
+     * Una vivienda de otro residencial no se encuentra por el filtro del modelo.
+     */
+    public function excel(GenerarEstadoCuentaPdfRequest $request, Vivienda $vivienda): RespuestaHttp
+    {
+        /** @var User $usuario */
+        $usuario = $request->user();
+
+        $archivo = $this->pdf->excel($usuario, $vivienda, (string) $request->input('desde'), (string) $request->input('hasta'));
+
+        return response($archivo['contenido'], 200, [
+            'Content-Type' => $archivo['tipo'],
+            'Content-Disposition' => 'attachment; filename="'.$archivo['nombre'].'"',
+            'Cache-Control' => 'private, no-store',
+        ]);
+    }
 }

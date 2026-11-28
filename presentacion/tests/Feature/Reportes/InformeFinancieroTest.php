@@ -69,6 +69,17 @@ beforeEach(function () {
     };
 
     $this->centavos = fn (?string $monto): int => (int) round((float) $monto * 100);
+
+    // PostgreSQL guarda la auditoría en jsonb, que reordena las claves; los valores y sus tipos no cambian
+    $ordenar = function (array $valor) use (&$ordenar): array {
+        // Las listas conservan su orden; solo se ordenan las claves de texto
+        if (! array_is_list($valor)) {
+            ksort($valor, SORT_STRING);
+        }
+
+        return array_map(fn (mixed $dato): mixed => is_array($dato) ? $ordenar($dato) : $dato, $valor);
+    };
+    $this->ordenado = $ordenar;
 });
 
 test('the monthly report shows the initial balance, the income and expenses by category and the final balance', function () {
@@ -374,7 +385,7 @@ test('the annual report is exported to excel with a summary sheet and a month by
     $hojas = leerExcel((string) $respuesta->getContent());
 
     // toEqual: Excel guarda 400 y 400.0 igual, y las celdas vacías se leen como ''
-    expect(array_keys($hojas))->toBe(['Resumen', 'Por mes'])
+    expect(array_keys($hojas))->toBe(['Resumen', 'Por mes', 'Datos del reporte'])
         ->and($hojas['Resumen'])->toEqual([
             ['Concepto', 'Categoría', 'Monto (L)'],
             ['Año 2026', '', ''],
@@ -397,6 +408,162 @@ test('the monthly excel has only the summary sheet', function () {
         ->get(route('reportes.financiero.exportar', ['formato' => 'excel']))
         ->getContent());
 
-    expect(array_keys($hojas))->toBe(['Resumen'])
+    expect(array_keys($hojas))->toBe(['Resumen', 'Datos del reporte'])
         ->and($hojas['Resumen'][1][0])->toBe('Noviembre de 2026');
+});
+
+test('the exported files carry the residential, the user and the Honduras date and time', function () {
+    // 03:30 en UTC del 16 todavía es el 15 en Honduras
+    $this->travelTo('2026-11-16 03:30:00');
+    $this->tesorero->forceFill(['name' => 'Tesorera Mejía'])->save();
+
+    $generador = new class implements GeneradorPdf
+    {
+        public string $html = '';
+
+        public function generar(string $vista, array $datos): string
+        {
+            $this->html = view($vista, $datos)->render();
+
+            return '%PDF-simulado';
+        }
+    };
+
+    $this->app->instance(GeneradorPdf::class, $generador);
+
+    $this->actingAs($this->tesorero)->get(route('reportes.financiero.exportar', ['formato' => 'pdf']))->assertOk();
+
+    expect($generador->html)->toContain('Generado por Tesorera Mejía el 15 de noviembre de 2026, 21:30 (hora de Honduras)');
+
+    $hojas = leerExcel((string) $this->actingAs($this->tesorero)
+        ->get(route('reportes.financiero.exportar', ['formato' => 'excel']))
+        ->assertHeader('Cache-Control', 'no-store, private')
+        ->getContent());
+
+    expect($hojas['Datos del reporte'])->toBe([
+        ['Dato', 'Valor'],
+        ['Residencial', 'Las Palmas'],
+        ['Generado por', 'Tesorera Mejía'],
+        ['Fecha y hora de generación', '2026-11-15 21:30 (hora de Honduras)'],
+    ]);
+});
+
+test('each export is audited with the period and the number of rows of the file', function () {
+    ($this->ingreso)('2026-10-02', '1500.00', 'Alquiler de áreas comunes');
+    ($this->ingreso)('2026-10-05', '300.00');
+    ($this->egreso)('2026-10-03', '200.00');
+
+    $this->actingAs($this->tesorero)
+        ->get(route('reportes.financiero.exportar', ['formato' => 'pdf', 'tipo' => 'mensual', 'anio' => 2026, 'mes' => 10]))
+        ->assertOk();
+
+    $registro = Auditoria::query()->where('accion', 'reporte_exportado')->sole();
+
+    expect($registro->modulo)->toBe('reportes')
+        ->and($registro->user_id)->toBe($this->tesorero->id)
+        ->and($registro->residencial_id)->toBe($this->residencial->id)
+        ->and(($this->ordenado)($registro->valor_nuevo))->toBe(($this->ordenado)([
+            'reporte' => 'informe_financiero',
+            'formato' => 'pdf',
+            'filtros' => ['tipo' => 'mensual', 'anio' => 2026, 'mes' => 10],
+            'registros' => 3,
+        ]));
+});
+
+test('an informe with up to 2000 rows is exported and one with 2001 is rejected and audited', function () {
+    // Cada categoría de egreso con un movimiento es una fila del informe
+    $categorias = fn (int $desde, int $hasta) => array_map(fn (int $numero): array => [
+        'residencial_id' => $this->residencial->id,
+        'tipo' => 'egreso',
+        'nombre' => "Gasto {$numero}",
+        'activa' => true,
+        'created_at' => now(),
+        'updated_at' => now(),
+    ], range($desde, $hasta));
+
+    $egresos = function (int $desde, int $hasta): void {
+        $ids = DB::table('categorias_financieras')
+            ->where('residencial_id', $this->residencial->id)
+            ->whereIn('nombre', array_map(fn (int $numero): string => "Gasto {$numero}", range($desde, $hasta)))
+            ->pluck('id');
+
+        foreach ($ids->chunk(500) as $bloque) {
+            DB::table('egresos')->insert($bloque->map(fn (int $id): array => [
+                'residencial_id' => $this->residencial->id,
+                'categoria_id' => $id,
+                'fecha' => '2026-10-10',
+                'concepto' => 'Gasto',
+                'monto' => '1.00',
+                'numero_comprobante' => 'C-1',
+                'estado' => 'vigente',
+                'created_at' => now(),
+                'updated_at' => now(),
+            ])->values()->all());
+        }
+    };
+
+    foreach (array_chunk($categorias(1, 2000), 500) as $bloque) {
+        DB::table('categorias_financieras')->insert($bloque);
+    }
+
+    $egresos(1, 2000);
+
+    $octubre = ['tipo' => 'mensual', 'anio' => 2026, 'mes' => 10];
+
+    $hojas = leerExcel((string) $this->actingAs($this->tesorero)
+        ->get(route('reportes.financiero.exportar', ['formato' => 'excel', ...$octubre]))
+        ->assertOk()
+        ->getContent());
+
+    expect(count(array_filter($hojas['Resumen'], fn (array $fila): bool => $fila[0] === 'Egreso')))->toBe(2000);
+
+    DB::table('categorias_financieras')->insert($categorias(2001, 2001));
+    $egresos(2001, 2001);
+
+    $this->actingAs($this->tesorero)
+        ->from(route('reportes.financiero.index'))
+        ->get(route('reportes.financiero.exportar', ['formato' => 'excel', ...$octubre]))
+        ->assertRedirect(route('reportes.financiero.index'))
+        ->assertSessionHasErrors(['exportar' => 'Hay más de 2000 registros. Reduce el rango de fechas o agrega filtros para exportar.']);
+
+    $rechazo = Auditoria::query()->where('accion', 'reporte_exportacion_rechazada')->sole();
+
+    expect($rechazo->valor_nuevo['reporte'])->toBe('informe_financiero')
+        ->and($rechazo->valor_nuevo['registros'])->toBe(2001)
+        ->and(Auditoria::query()->where('accion', 'reporte_exportado')->count())->toBe(1);
+});
+
+test('exporting the informe only reads: no updates or deletes and a single audit insert', function () {
+    ($this->ingreso)('2026-11-02', '500.00');
+    ($this->egreso)('2026-11-03', '100.00');
+
+    $antes = [DB::table('ingresos')->get()->toArray(), DB::table('egresos')->get()->toArray()];
+    $escrituras = [];
+
+    DB::listen(function ($consulta) use (&$escrituras) {
+        if (preg_match('/^\s*(insert|update|delete)\b/i', $consulta->sql) === 1) {
+            $escrituras[] = strtolower($consulta->sql);
+        }
+    });
+
+    $this->actingAs($this->tesorero)->get(route('reportes.financiero.exportar', ['formato' => 'excel']))->assertOk();
+
+    expect($escrituras)->toHaveCount(1)
+        ->and($escrituras[0])->toStartWith('insert into "auditoria"')
+        ->and([DB::table('ingresos')->get()->toArray(), DB::table('egresos')->get()->toArray()])->toEqual($antes);
+});
+
+test('the exported informe only counts movements of the residential of the user', function () {
+    ($this->ingreso)('2026-11-02', '500.00');
+    ($this->ingreso)('2026-11-02', '9000.00', 'Alquiler de áreas comunes', 'vigente', $this->otro);
+
+    $hojas = leerExcel((string) $this->actingAs($this->tesorero)
+        ->get(route('reportes.financiero.exportar', ['formato' => 'excel']))
+        ->getContent());
+
+    $registro = Auditoria::query()->where('accion', 'reporte_exportado')->sole();
+
+    expect(json_encode($hojas['Resumen']))->not->toContain('9000')
+        ->and($registro->valor_nuevo['registros'])->toBe(1)
+        ->and($registro->residencial_id)->toBe($this->residencial->id);
 });

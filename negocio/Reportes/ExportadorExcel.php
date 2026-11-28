@@ -13,7 +13,7 @@ class ExportadorExcel implements ExportadorReporte
 {
     public function __construct(private GeneradorHojaCalculo $generador) {}
 
-    public function exportar(ReporteCobros $reporte): string
+    public function exportar(ReporteCobros $reporte, EncabezadoReporte $encabezado): string
     {
         $resumen = [];
 
@@ -54,6 +54,7 @@ class ExportadorExcel implements ExportadorReporte
                 'encabezados' => ['Fecha', 'Recibo', 'Cobrador', 'Vivienda', 'Monto (L)', 'Estado del cobro', 'Estado de la caja'],
                 'filas' => $detalle,
             ],
+            ...$encabezado->hoja(),
         ]);
     }
 

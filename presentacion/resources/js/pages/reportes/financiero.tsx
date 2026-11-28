@@ -70,7 +70,7 @@ export default function InformeFinanciero({
     apertura: { monto: string | null; fecha: string | null };
     informe: Informe;
 }) {
-    const { auth } = usePage().props;
+    const { auth, errors } = usePage().props;
     const puedeRegistrar = auth.permisos.includes('tesoreria.registrar');
     const [tipo, setTipo] = useState<Tipo>(periodo.tipo);
     const anioActual = Number(hoy.slice(0, 4));
@@ -188,6 +188,7 @@ export default function InformeFinanciero({
                         </a>
                     </Button>
                 </div>
+                <InputError message={errors.exportar} />
 
                 <section className="space-y-4 rounded-xl border p-4">
                     <div>

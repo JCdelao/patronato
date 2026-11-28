@@ -178,6 +178,17 @@ beforeEach(function () {
     };
 
     $this->codigos = fn (array $viviendas): array => array_column($viviendas, 'codigo');
+
+    // PostgreSQL guarda la auditoría en jsonb, que reordena las claves; los valores y sus tipos no cambian
+    $ordenar = function (array $valor) use (&$ordenar): array {
+        // Las listas conservan su orden; solo se ordenan las claves de texto
+        if (! array_is_list($valor)) {
+            ksort($valor, SORT_STRING);
+        }
+
+        return array_map(fn (mixed $dato): mixed => is_array($dato) ? $ordenar($dato) : $dato, $valor);
+    };
+    $this->ordenado = $ordenar;
 });
 
 afterEach(fn () => Carbon::setTestNow());
@@ -369,7 +380,7 @@ test('the report is exported to Excel with one row per housing unit and the tota
     $hojas = leerExcel((string) $respuesta->getContent());
 
     // toEqual: Excel guarda 400 y 400.0 igual, y las celdas vacías se leen como ''
-    expect(array_keys($hojas))->toBe(['Morosidad'])
+    expect(array_keys($hojas))->toBe(['Morosidad', 'Datos del reporte'])
         ->and($hojas['Morosidad'][0])->toBe(['Vivienda', 'Responsable de pago', 'Meses adeudados', 'Deuda desde', 'Meses vencidos', 'Vencido (L)', 'Saldo (L)', 'Por verificar (L)', 'Estado', 'Vivienda activa'])
         ->and($hojas['Morosidad'])->toHaveCount(7)
         ->and($hojas['Morosidad'][1])->toEqual(['A-01', 'Rosa Vecina', 3, '2026-09-01', 3, 1500, 1500, 300, 'En mora', 'Activa'])
@@ -443,4 +454,125 @@ test('a user of another residencial only sees their own debts', function () {
         ->assertInertia(fn (AssertableInertia $page) => $page
             ->has('reporte.viviendas', 1)
             ->where('reporte.viviendas.0.saldo', '9999.00'));
+});
+
+// Encabezado, límite y auditoría comunes
+
+test('the exported files carry the residential, the user and the Honduras date and time', function () {
+    // 03:30 en UTC del 21 todavía es el 20 en Honduras
+    Carbon::setTestNow('2026-11-21 03:30:00');
+    $this->tesorero->forceFill(['name' => 'Tesorera Mejía'])->save();
+
+    $espia = ($this->espia)();
+    ($this->exportar)('pdf')->assertOk();
+
+    expect($espia->html)->toContain('Generado por Tesorera Mejía el 20 de noviembre de 2026, 21:30 (hora de Honduras)');
+
+    $hojas = leerExcel((string) ($this->exportar)('excel')->assertHeader('Cache-Control', 'no-store, private')->getContent());
+
+    expect(array_keys($hojas))->toBe(['Morosidad', 'Datos del reporte'])
+        ->and($hojas['Datos del reporte'])->toBe([
+            ['Dato', 'Valor'],
+            ['Residencial', 'Las Palmas'],
+            ['Generado por', 'Tesorera Mejía'],
+            ['Fecha y hora de generación', '2026-11-20 21:30 (hora de Honduras)'],
+        ]);
+});
+
+test('the export keeps its historical audit action and does not add the common one', function () {
+    ($this->espia)();
+
+    ($this->exportar)('pdf')->assertOk();
+
+    expect(Auditoria::query()->withoutGlobalScopes()->where('accion', 'reporte_morosidad_exportado')->count())->toBe(1)
+        ->and(Auditoria::query()->withoutGlobalScopes()->whereIn('accion', ['reporte_exportado', 'reporte_exportacion_rechazada'])->count())->toBe(0);
+});
+
+test('up to 2000 housing units are exported and 2001 are rejected and audited', function () {
+    // Ya hay 5 viviendas con saldo; se completan 2000
+    $agregar = function (int $desde, int $hasta): void {
+        $tipo = tipoVivienda($this->residencial->id);
+
+        foreach (array_chunk(range($desde, $hasta), 500) as $bloque) {
+            DB::table('viviendas')->insert(array_map(fn (int $numero): array => [
+                'residencial_id' => $this->residencial->id,
+                'codigo' => sprintf('Z-%04d', $numero),
+                'tipo_vivienda_id' => $tipo,
+                'estado_ocupacion' => 'ocupada',
+                'activa' => true,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ], $bloque));
+
+            $ids = DB::table('viviendas')->whereIn('codigo', array_map(fn (int $numero): string => sprintf('Z-%04d', $numero), $bloque))->pluck('id');
+
+            DB::table('cargos')->insert($ids->map(fn (int $id): array => [
+                'residencial_id' => $this->residencial->id,
+                'vivienda_id' => $id,
+                'concepto_id' => $this->conceptos[$this->residencial->id],
+                'periodo' => '2026-11-01',
+                'monto' => '10.00',
+                'created_at' => now(),
+                'updated_at' => now(),
+            ])->all());
+        }
+    };
+
+    $agregar(1, 1995);
+
+    $hojas = leerExcel((string) ($this->exportar)('excel')->assertOk()->getContent());
+
+    // Encabezados, 2000 viviendas y el total
+    expect($hojas['Morosidad'])->toHaveCount(2002);
+
+    $agregar(1996, 1996);
+
+    foreach (['pdf', 'excel'] as $formato) {
+        $this->actingAs($this->tesorero)
+            ->from(route('reportes.morosidad.index'))
+            ->get(route('reportes.morosidad.exportar', ['formato' => $formato]))
+            ->assertRedirect(route('reportes.morosidad.index'))
+            ->assertSessionHasErrors(['exportar' => 'Hay más de 2000 registros. Reduce el rango de fechas o agrega filtros para exportar.']);
+    }
+
+    $rechazos = Auditoria::query()->withoutGlobalScopes()->where('accion', 'reporte_exportacion_rechazada')->orderBy('id')->get();
+
+    expect($rechazos)->toHaveCount(2)
+        ->and(($this->ordenado)($rechazos[0]->valor_nuevo))->toBe(($this->ordenado)([
+            'reporte' => 'morosidad',
+            'formato' => 'pdf',
+            'filtros' => ['orden' => 'monto'],
+            'registros' => 2001,
+            'maximo' => 2000,
+        ]))
+        ->and($rechazos[0]->residencial_id)->toBe($this->residencial->id)
+        ->and(Auditoria::query()->withoutGlobalScopes()->where('accion', 'reporte_morosidad_exportado')->count())->toBe(1);
+});
+
+test('exporting only reads: no updates or deletes and a single audit insert', function () {
+    ($this->espia)();
+    $antes = [DB::table('cargos')->get()->toArray(), DB::table('pagos')->get()->toArray(), DB::table('ajustes')->get()->toArray()];
+    $escrituras = [];
+
+    DB::listen(function ($consulta) use (&$escrituras) {
+        if (preg_match('/^\s*(insert|update|delete)\b/i', $consulta->sql) === 1) {
+            $escrituras[] = strtolower($consulta->sql);
+        }
+    });
+
+    ($this->exportar)('pdf')->assertOk();
+
+    expect($escrituras)->toHaveCount(1)
+        ->and($escrituras[0])->toStartWith('insert into "auditoria"')
+        ->and([DB::table('cargos')->get()->toArray(), DB::table('pagos')->get()->toArray(), DB::table('ajustes')->get()->toArray()])->toEqual($antes);
+});
+
+test('the limit only counts housing units of the residential of the user', function () {
+    // El otro residencial tiene su propia A-01 con L 9999.00 que no cuenta
+    $hojas = leerExcel((string) ($this->exportar)('excel')->assertOk()->getContent());
+
+    expect($hojas['Morosidad'])->toHaveCount(7)
+        ->and(array_map('floatval', array_column(array_slice($hojas['Morosidad'], 1), 6)))->toContain(1500.0)->not->toContain(9999.0)
+        ->and(Auditoria::query()->withoutGlobalScopes()->where('accion', 'reporte_morosidad_exportado')->sole()->valor_nuevo['viviendas'])->toBe(5)
+        ->and(Auditoria::query()->withoutGlobalScopes()->where('accion', 'reporte_morosidad_exportado')->sole()->residencial_id)->toBe($this->residencial->id);
 });

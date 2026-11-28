@@ -11,9 +11,9 @@ class ExportadorMorosidadPdf implements ExportadorMorosidad
 {
     public function __construct(private GeneradorPdf $generador) {}
 
-    public function exportar(ReporteMorosidad $reporte): string
+    public function exportar(ReporteMorosidad $reporte, EncabezadoReporte $encabezado): string
     {
-        return $this->generador->generar('pdf.reporte-morosidad', ['reporte' => $reporte]);
+        return $this->generador->generar('pdf.reporte-morosidad', ['reporte' => $reporte, 'encabezado' => $encabezado]);
     }
 
     public function tipoContenido(): string

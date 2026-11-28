@@ -53,6 +53,21 @@ class GuardiaRepositorio extends Repositorio
     }
 
     /**
+     * Guardias del residencial para un filtro, incluidos los inactivos, por nombre
+     *
+     * @return list<array{id: int, nombre: string}>
+     */
+    public function opciones(int $residencialId): array
+    {
+        return array_values(Guardia::query()
+            ->where('residencial_id', $residencialId)
+            ->orderBy('nombre')
+            ->get(['id', 'nombre'])
+            ->map(fn (Guardia $guardia): array => ['id' => $guardia->id, 'nombre' => $guardia->nombre])
+            ->all());
+    }
+
+    /**
      * Guardias activos del residencial, por nombre
      *
      * @return Collection<int, Guardia>

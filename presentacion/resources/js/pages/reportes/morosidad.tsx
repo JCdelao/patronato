@@ -3,6 +3,7 @@ import { FileSpreadsheet, FileText } from 'lucide-react';
 import EstadoCuentaController from '@/actions/Patronato/Presentacion/Controllers/EstadoCuentaController';
 import ReporteMorosidadController from '@/actions/Patronato/Presentacion/Controllers/ReporteMorosidadController';
 import EstadoMora from '@/components/finanzas/estado-mora';
+import InputError from '@/components/input-error';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { formatoFecha, formatoMonto } from '@/lib/formato';
@@ -54,7 +55,7 @@ function Dato({ titulo, valor }: { titulo: string; valor: string }) {
 }
 
 export default function ReporteMorosidad({ reporte }: { reporte: Reporte }) {
-    const { auth } = usePage().props;
+    const { auth, errors } = usePage().props;
     const veEstadoCuenta = auth.permisos.includes('cobros.ver');
     const consulta = { orden: reporte.orden };
 
@@ -145,6 +146,7 @@ export default function ReporteMorosidad({ reporte }: { reporte: Reporte }) {
                         </Button>
                     </div>
                 </div>
+                <InputError message={errors.exportar} />
 
                 {reporte.viviendas.length === 0 ? (
                     <p className="rounded-xl border p-6 text-center text-muted-foreground">

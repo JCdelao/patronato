@@ -1,7 +1,8 @@
 import { Head, Link, router, usePage } from '@inertiajs/react';
-import { ListChecks } from 'lucide-react';
+import { FileSpreadsheet, FileText, ListChecks } from 'lucide-react';
 import { useState } from 'react';
 import IncidenciaController from '@/actions/Patronato/Presentacion/Controllers/IncidenciaController';
+import InputError from '@/components/input-error';
 import { Button } from '@/components/ui/button';
 import IncidenciaItem from '@/components/vigilancia/incidencia-item';
 import TiposIncidenciaDialog from '@/components/vigilancia/tipos-incidencia-dialog';
@@ -16,31 +17,49 @@ type Paginado<T> = {
     next_page_url: string | null;
 };
 
-// Incidencias que registraron los guardias, con filtros por tipo y urgencia
+type Filtros = {
+    tipo: number | null;
+    urgentes: boolean;
+    desde: string | null;
+    hasta: string | null;
+    guardia: number | null;
+};
+
+// Incidencias que registraron los guardias, con filtros por tipo, urgencia, fechas y guardia
 export default function Incidencias({
     tipo,
     urgentes,
+    desde,
+    hasta,
+    guardia,
     incidencias,
     tipos,
-}: {
-    tipo: number | null;
-    urgentes: boolean;
+    guardias,
+}: Filtros & {
     incidencias: Paginado<Incidencia>;
     tipos: TipoIncidencia[];
+    guardias: { id: number; nombre: string }[];
 }) {
-    const { auth } = usePage().props;
+    const { auth, errors } = usePage().props;
     const puedeRegistrar = auth.permisos.includes('tipos_incidencia.registrar');
     const [catalogo, setCatalogo] = useState(false);
 
-    const filtrar = (cambios: { tipo?: number | null; urgentes?: boolean }) => {
-        const filtros = { tipo, urgentes, ...cambios };
+    // Solo se envían los filtros con valor; sin fechas se ven todas las incidencias
+    const consultaDe = (filtros: Filtros) => ({
+        ...(filtros.tipo ? { tipo: filtros.tipo } : {}),
+        ...(filtros.urgentes ? { urgentes: 1 } : {}),
+        ...(filtros.desde ? { desde: filtros.desde } : {}),
+        ...(filtros.hasta ? { hasta: filtros.hasta } : {}),
+        ...(filtros.guardia ? { guardia: filtros.guardia } : {}),
+    });
 
+    const actuales: Filtros = { tipo, urgentes, desde, hasta, guardia };
+    const consulta = consultaDe(actuales);
+
+    const filtrar = (cambios: Partial<Filtros>) => {
         router.get(
             IncidenciaController.index.url(),
-            {
-                ...(filtros.tipo ? { tipo: filtros.tipo } : {}),
-                ...(filtros.urgentes ? { urgentes: 1 } : {}),
-            },
+            consultaDe({ ...actuales, ...cambios }),
             { preserveState: true, preserveScroll: true },
         );
     };
@@ -83,6 +102,47 @@ export default function Incidencias({
                             </option>
                         ))}
                     </select>
+                    <select
+                        aria-label="Filtrar por guardia"
+                        value={guardia ?? ''}
+                        onChange={(evento) =>
+                            filtrar({
+                                guardia: Number(evento.target.value) || null,
+                            })
+                        }
+                        className={claseSelect}
+                    >
+                        <option value="">Todos los guardias</option>
+                        {guardias.map((opcion) => (
+                            <option key={opcion.id} value={opcion.id}>
+                                {opcion.nombre}
+                            </option>
+                        ))}
+                    </select>
+                    <label className="flex items-center gap-2 text-sm">
+                        Desde
+                        <input
+                            type="date"
+                            aria-label="Desde"
+                            value={desde ?? ''}
+                            onChange={(evento) =>
+                                filtrar({ desde: evento.target.value || null })
+                            }
+                            className={claseSelect}
+                        />
+                    </label>
+                    <label className="flex items-center gap-2 text-sm">
+                        Hasta
+                        <input
+                            type="date"
+                            aria-label="Hasta"
+                            value={hasta ?? ''}
+                            onChange={(evento) =>
+                                filtrar({ hasta: evento.target.value || null })
+                            }
+                            className={claseSelect}
+                        />
+                    </label>
                     <label className="flex items-center gap-2 text-sm">
                         <input
                             type="checkbox"
@@ -95,6 +155,36 @@ export default function Incidencias({
                         Solo urgentes
                     </label>
                 </div>
+                <InputError message={errors.tipo} />
+                <InputError message={errors.guardia} />
+                <InputError message={errors.desde} />
+                <InputError message={errors.hasta} />
+
+                <div className="flex flex-wrap gap-2">
+                    <Button asChild variant="outline">
+                        <a
+                            href={IncidenciaController.exportar.url(
+                                { formato: 'pdf' },
+                                { query: consulta },
+                            )}
+                        >
+                            <FileText />
+                            Exportar PDF
+                        </a>
+                    </Button>
+                    <Button asChild variant="outline">
+                        <a
+                            href={IncidenciaController.exportar.url(
+                                { formato: 'excel' },
+                                { query: consulta },
+                            )}
+                        >
+                            <FileSpreadsheet />
+                            Exportar Excel
+                        </a>
+                    </Button>
+                </div>
+                <InputError message={errors.exportar} />
 
                 {incidencias.data.length === 0 ? (
                     <p className="text-muted-foreground">

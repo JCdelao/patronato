@@ -5,6 +5,7 @@ use Illuminate\Support\Facades\DB;
 use Inertia\Testing\AssertableInertia;
 use Patronato\Negocio\Contratos\GeneradorPdf;
 use Patronato\Negocio\Reportes\ReporteCobros;
+use Patronato\Persistencia\Models\Auditoria;
 use Patronato\Persistencia\Models\Caja;
 use Patronato\Persistencia\Models\Pago;
 use Patronato\Persistencia\Models\Residencial;
@@ -219,7 +220,7 @@ test('the report is exported to excel with a summary sheet and a detail sheet', 
     $hojas = leerExcel((string) $respuesta->getContent());
 
     // toEqual: Excel guarda 400 y 400.0 igual, y las celdas vacías se leen como ''
-    expect(array_keys($hojas))->toBe(['Resumen', 'Detalle'])
+    expect(array_keys($hojas))->toBe(['Resumen', 'Detalle', 'Datos del reporte'])
         ->and($hojas['Resumen'])->toEqual([
             ['Cobrador', 'Mes', 'Cobros', 'Total (L)'],
             ['Luis', '2026-11', 1, 400],
@@ -306,4 +307,140 @@ test('the report only includes payments of the residential of the user', functio
 
     // Y no puede filtrar por un cobrador ajeno
     $this->get(route('reportes.cobros.index', ['cobrador' => $this->marta->id]))->assertSessionHasErrors('cobrador');
+});
+
+test('the pdf and the excel carry the residential, the user and the Honduras date and time', function () {
+    // 03:30 en UTC del 15 todavía es el 14 en Honduras
+    $this->travelTo('2026-11-15 03:30:00');
+    $this->fiscal->forceFill(['name' => 'Fiscal Rivera'])->save();
+
+    $generador = new class implements GeneradorPdf
+    {
+        public string $html = '';
+
+        public function generar(string $vista, array $datos): string
+        {
+            $this->html = view($vista, $datos)->render();
+
+            return '%PDF-simulado';
+        }
+    };
+
+    $this->app->instance(GeneradorPdf::class, $generador);
+
+    $this->actingAs($this->fiscal)->get(route('reportes.cobros.exportar', ['formato' => 'pdf', ...$this->filtros]))->assertOk();
+
+    expect($generador->html)->toContain('Las Palmas')
+        ->toContain('Generado por Fiscal Rivera el 14 de noviembre de 2026, 21:30 (hora de Honduras)');
+
+    $hojas = leerExcel((string) $this->actingAs($this->fiscal)
+        ->get(route('reportes.cobros.exportar', ['formato' => 'excel', ...$this->filtros]))
+        ->assertOk()
+        ->assertHeader('Cache-Control', 'no-store, private')
+        ->getContent());
+
+    expect(array_key_last($hojas))->toBe('Datos del reporte')
+        ->and($hojas['Datos del reporte'])->toBe([
+            ['Dato', 'Valor'],
+            ['Residencial', 'Las Palmas'],
+            ['Generado por', 'Fiscal Rivera'],
+            ['Fecha y hora de generación', '2026-11-14 21:30 (hora de Honduras)'],
+        ]);
+});
+
+test('each export is audited with the report, format, filters and number of records', function () {
+    $this->actingAs($this->fiscal)
+        ->get(route('reportes.cobros.exportar', ['formato' => 'excel', ...$this->filtros, 'cobrador' => $this->marta->id, 'estado' => 'abierta', 'agrupar' => 'mes']))
+        ->assertOk();
+
+    $registro = Auditoria::query()->where('accion', 'reporte_exportado')->sole();
+
+    expect($registro->modulo)->toBe('reportes')
+        ->and($registro->user_id)->toBe($this->fiscal->id)
+        ->and($registro->residencial_id)->toBe($this->residencial->id)
+        ->and($registro->entidad)->toBe('residenciales')
+        ->and($registro->valor_nuevo)->toBe([
+            'reporte' => 'cobros',
+            'formato' => 'excel',
+            'filtros' => ['cobrador_id' => $this->marta->id, 'desde' => '2026-10-01', 'hasta' => '2026-11-30', 'estado_caja' => 'abierta', 'agrupacion' => 'mes'],
+            'registros' => 4,
+        ]);
+});
+
+test('up to 2000 payments are exported and 2001 are rejected and audited', function () {
+    $caja = (int) Caja::query()->where('cobrador_id', $this->luis->id)->value('id');
+
+    // Ya hay 6 cobros en el rango; se completan 2000
+    $cobros = fn (int $desde, int $hasta) => array_map(fn (int $numero): array => [
+        'residencial_id' => $this->residencial->id,
+        'vivienda_id' => $this->casa->id,
+        'forma_pago' => Pago::EFECTIVO,
+        'estado' => Pago::CONFIRMADO,
+        'origen' => 'sistema',
+        'monto' => '1.00',
+        'fecha_pago' => '2026-11-10',
+        'numero_recibo' => "M-{$numero}",
+        'caja_id' => $caja,
+        'registrado_por' => $this->luis->id,
+        'created_at' => now(),
+        'updated_at' => now(),
+    ], range($desde, $hasta));
+
+    foreach (array_chunk($cobros(1, 1994), 500) as $bloque) {
+        DB::table('pagos')->insert($bloque);
+    }
+
+    $hojas = leerExcel((string) $this->actingAs($this->fiscal)
+        ->get(route('reportes.cobros.exportar', ['formato' => 'excel', ...$this->filtros]))
+        ->assertOk()
+        ->getContent());
+
+    expect($hojas['Detalle'])->toHaveCount(2001);
+
+    DB::table('pagos')->insert($cobros(1995, 1995));
+
+    foreach (['pdf', 'excel'] as $formato) {
+        $this->actingAs($this->fiscal)
+            ->from(route('reportes.cobros.index'))
+            ->get(route('reportes.cobros.exportar', ['formato' => $formato, ...$this->filtros]))
+            ->assertRedirect(route('reportes.cobros.index'))
+            ->assertSessionHasErrors(['exportar' => 'Hay más de 2000 registros. Reduce el rango de fechas o agrega filtros para exportar.']);
+    }
+
+    $rechazos = Auditoria::query()->where('accion', 'reporte_exportacion_rechazada')->orderBy('id')->get();
+
+    expect($rechazos->pluck('valor_nuevo.formato')->all())->toBe(['pdf', 'excel'])
+        ->and($rechazos->pluck('valor_nuevo.registros')->all())->toBe([2001, 2001])
+        ->and(Auditoria::query()->where('accion', 'reporte_exportado')->count())->toBe(1);
+});
+
+test('exporting only reads: no updates or deletes and a single audit insert', function () {
+    $antes = Pago::query()->orderBy('id')->get()->toArray();
+    $escrituras = [];
+
+    DB::listen(function ($consulta) use (&$escrituras) {
+        if (preg_match('/^\s*(insert|update|delete)\b/i', $consulta->sql) === 1) {
+            $escrituras[] = strtolower($consulta->sql);
+        }
+    });
+
+    $this->actingAs($this->fiscal)->get(route('reportes.cobros.exportar', ['formato' => 'excel', ...$this->filtros]))->assertOk();
+
+    expect($escrituras)->toHaveCount(1)
+        ->and($escrituras[0])->toStartWith('insert into "auditoria"')
+        ->and(Pago::query()->orderBy('id')->get()->toArray())->toBe($antes);
+});
+
+test('the export only counts and lists payments of the residential of the user', function () {
+    $ajeno = ($this->usuario)('cobrador', $this->otro, ['name' => 'Ajeno']);
+    ($this->cobro)(($this->caja)($ajeno), '2026-11-04', '7000.00', Pago::CONFIRMADO, ($this->vivienda)($this->otro, 'B-01'));
+
+    $hojas = leerExcel((string) $this->actingAs($this->fiscal)
+        ->get(route('reportes.cobros.exportar', ['formato' => 'excel', ...$this->filtros]))
+        ->getContent());
+
+    expect($hojas['Detalle'])->toHaveCount(7)
+        ->and(array_column($hojas['Detalle'], 2))->not->toContain('Ajeno')
+        ->and(Auditoria::query()->where('accion', 'reporte_exportado')->sole()->valor_nuevo['registros'])->toBe(6)
+        ->and(Auditoria::query()->where('accion', 'reporte_exportado')->sole()->residencial_id)->toBe($this->residencial->id);
 });

@@ -11,9 +11,9 @@ class ExportadorBitacoraPdf implements ExportadorBitacora
 {
     public function __construct(private GeneradorPdf $generador) {}
 
-    public function exportar(BitacoraAccesos $bitacora): string
+    public function exportar(BitacoraAccesos $bitacora, EncabezadoReporte $encabezado): string
     {
-        return $this->generador->generar('pdf.bitacora-accesos', ['bitacora' => $bitacora]);
+        return $this->generador->generar('pdf.bitacora-accesos', ['bitacora' => $bitacora, 'encabezado' => $encabezado]);
     }
 
     public function tipoContenido(): string

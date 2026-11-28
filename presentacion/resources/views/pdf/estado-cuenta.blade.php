@@ -5,6 +5,7 @@
     $fecha = fn (string $valor): string => CarbonImmutable::parse($valor)->locale('es')->isoFormat('D [de] MMMM [de] YYYY');
     $periodo = fn (string $valor): string => ucfirst(CarbonImmutable::parse($valor)->locale('es')->isoFormat('MMMM [de] YYYY'));
     $formas = ['efectivo' => 'Efectivo', 'transferencia' => 'Transferencia'];
+    $generado = CarbonImmutable::createFromFormat('Y-m-d H:i', $encabezado->generadoEn)->locale('es')->isoFormat('D [de] MMMM [de] YYYY, HH:mm');
 @endphp
 <!DOCTYPE html>
 <html lang="es">
@@ -56,7 +57,7 @@
             </td>
             <td class="titulo">
                 <h1>Estado de cuenta</h1>
-                <div class="secundario">Emitido el {{ $emitido }}</div>
+                <div class="secundario">Generado por {{ $encabezado->generadoPor }} el {{ $generado }} (hora de Honduras)</div>
             </td>
         </tr>
     </table>

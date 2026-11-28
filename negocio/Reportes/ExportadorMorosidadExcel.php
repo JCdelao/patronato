@@ -13,7 +13,7 @@ class ExportadorMorosidadExcel implements ExportadorMorosidad
 {
     public function __construct(private GeneradorHojaCalculo $generador) {}
 
-    public function exportar(ReporteMorosidad $reporte): string
+    public function exportar(ReporteMorosidad $reporte, EncabezadoReporte $encabezado): string
     {
         $filas = [];
 
@@ -39,6 +39,7 @@ class ExportadorMorosidadExcel implements ExportadorMorosidad
                 'encabezados' => ['Vivienda', 'Responsable de pago', 'Meses adeudados', 'Deuda desde', 'Meses vencidos', 'Vencido (L)', 'Saldo (L)', 'Por verificar (L)', 'Estado', 'Vivienda activa'],
                 'filas' => $filas,
             ],
+            ...$encabezado->hoja(),
         ]);
     }
 

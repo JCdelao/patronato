@@ -12,7 +12,7 @@ interface ExportadorMorosidad
     /**
      * Contenido del archivo
      */
-    public function exportar(ReporteMorosidad $reporte): string;
+    public function exportar(ReporteMorosidad $reporte, EncabezadoReporte $encabezado): string;
 
     /**
      * Tipo MIME del archivo

@@ -1,7 +1,11 @@
 import { Link, usePage } from '@inertiajs/react';
 import {
+    ArrowLeftRight,
     Ban,
     Banknote,
+    Boxes,
+    ChartPie,
+    Contact,
     Scale,
     Building2,
     BadgeCheck,
@@ -65,8 +69,12 @@ import PortalTransferenciaController from '@/actions/Patronato/Presentacion/Cont
 import PortalPreautorizacionController from '@/actions/Patronato/Presentacion/Controllers/PortalPreautorizacionController';
 import SolicitudCorreccionController from '@/actions/Patronato/Presentacion/Controllers/SolicitudCorreccionController';
 import ReporteCobrosController from '@/actions/Patronato/Presentacion/Controllers/ReporteCobrosController';
+import ReporteGastosController from '@/actions/Patronato/Presentacion/Controllers/ReporteGastosController';
+import ReporteInventarioController from '@/actions/Patronato/Presentacion/Controllers/ReporteInventarioController';
 import ReporteMorosidadController from '@/actions/Patronato/Presentacion/Controllers/ReporteMorosidadController';
 import ReporteRecaudacionController from '@/actions/Patronato/Presentacion/Controllers/ReporteRecaudacionController';
+import ReporteTransferenciasController from '@/actions/Patronato/Presentacion/Controllers/ReporteTransferenciasController';
+import ReporteVecinosSaldosController from '@/actions/Patronato/Presentacion/Controllers/ReporteVecinosSaldosController';
 import TransferenciaController from '@/actions/Patronato/Presentacion/Controllers/TransferenciaController';
 import TurnoController from '@/actions/Patronato/Presentacion/Controllers/TurnoController';
 import VerificacionTransferenciaController from '@/actions/Patronato/Presentacion/Controllers/VerificacionTransferenciaController';
@@ -100,6 +108,8 @@ export function AppSidebar() {
     const configuraMedios = permite('medios_entrada.registrar');
     const registraFrecuentes = permite('autorizados_frecuentes.registrar');
     const puedeUsarQr = auth.esResidente && permite('portal.registrar');
+    // Cada reporte se muestra con las mismas condiciones que exige su ruta
+    const veReportes = permite('reportes.ver');
 
     // Solo se muestran las opciones que el usuario puede usar, agrupadas por tema
     const opciones: (Opcion | Grupo)[] = [
@@ -259,25 +269,53 @@ export function AppSidebar() {
                     title: 'Reporte de cobros',
                     href: ReporteCobrosController.index(),
                     icon: ChartColumn,
-                    visible: permite('reportes.ver'),
-                },
-                {
-                    title: 'Morosidad',
-                    href: ReporteMorosidadController.index(),
-                    icon: TriangleAlert,
-                    visible: permite('reportes.ver'),
+                    visible: veReportes,
                 },
                 {
                     title: 'Recaudación',
                     href: ReporteRecaudacionController.index(),
                     icon: TrendingUp,
-                    visible: permite('reportes.ver'),
+                    visible: veReportes,
+                },
+                {
+                    title: 'Transferencias',
+                    href: ReporteTransferenciasController.index(),
+                    icon: ArrowLeftRight,
+                    visible:
+                        veReportes &&
+                        (permite('transferencias.verificar') ||
+                            permite('cobros.ver')),
+                },
+                {
+                    title: 'Morosidad',
+                    href: ReporteMorosidadController.index(),
+                    icon: TriangleAlert,
+                    visible: veReportes,
+                },
+                {
+                    title: 'Vecinos y saldos',
+                    href: ReporteVecinosSaldosController.index(),
+                    icon: Contact,
+                    visible: veReportes && permite('padron.ver'),
+                },
+                {
+                    title: 'Gastos por categoría y proveedor',
+                    href: ReporteGastosController.index(),
+                    icon: ChartPie,
+                    visible: veReportes && permite('tesoreria.ver'),
                 },
                 {
                     title: 'Informe financiero',
                     href: InformeFinancieroController.index(),
                     icon: Landmark,
-                    visible: permite('reportes.ver'),
+                    visible: veReportes,
+                },
+                {
+                    // No exige reportes.ver: cada sección pide el permiso de su módulo
+                    title: 'Inventario de stickers y carnets',
+                    href: ReporteInventarioController.index(),
+                    icon: Boxes,
+                    visible: permite('vehiculos.ver') || permite('carnets.ver'),
                 },
             ],
         },

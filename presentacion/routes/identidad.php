@@ -3,6 +3,7 @@
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Route;
 use Patronato\Negocio\Services\CuentaService;
+use Patronato\Negocio\Services\HistorialAuditoriaService;
 use Patronato\Persistencia\Models\User;
 use Patronato\Presentacion\Controllers\AuditoriaController;
 use Patronato\Presentacion\Controllers\CuentaController;
@@ -35,3 +36,8 @@ Route::middleware(['auth', 'verified', 'can:administrar-usuarios'])
 Route::get('auditoria', [AuditoriaController::class, 'index'])
     ->middleware(['auth', 'verified', "can:permiso,'auditoria','ver'"])
     ->name('auditoria.index');
+
+Route::get('auditoria/exportar/{formato}', [AuditoriaController::class, 'exportar'])
+    ->whereIn('formato', HistorialAuditoriaService::FORMATOS)
+    ->middleware(['auth', 'verified', "can:permiso,'auditoria','ver'", 'throttle:20,1'])
+    ->name('auditoria.exportar');

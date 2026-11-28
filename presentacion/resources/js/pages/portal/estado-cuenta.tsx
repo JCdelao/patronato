@@ -184,6 +184,7 @@ function DescargarPdf({
                 <FileDown />
                 Descargar PDF
             </Button>
+            <InputError className="sm:col-span-3" message={errors.exportar} />
         </form>
     );
 }

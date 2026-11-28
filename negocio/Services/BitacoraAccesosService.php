@@ -10,6 +10,7 @@ use Patronato\Negocio\Reportes\BitacoraAccesos;
 use Patronato\Negocio\Reportes\ExportadorBitacora;
 use Patronato\Negocio\Reportes\ExportadorBitacoraExcel;
 use Patronato\Negocio\Reportes\ExportadorBitacoraPdf;
+use Patronato\Persistencia\Models\User;
 use Patronato\Persistencia\Repositorios\BitacoraAccesosRepositorio;
 
 /**
@@ -29,14 +30,20 @@ class BitacoraAccesosService
     public const POR_PAGINA = 50;
 
     /**
-     * Eventos que caben en un archivo exportado
+     * Eventos que caben en un archivo exportado: el máximo común de las exportaciones
      */
-    public const MAXIMO_EXPORTACION = 2000;
+    public const MAXIMO_EXPORTACION = ExportacionReportesService::MAXIMO_REGISTROS;
+
+    /**
+     * Nombre del reporte en la auditoría de exportaciones
+     */
+    public const REPORTE = 'bitacora_accesos';
 
     public function __construct(
         private BitacoraAccesosRepositorio $bitacora,
         private ExportadorBitacoraPdf $pdf,
         private ExportadorBitacoraExcel $excel,
+        private ExportacionReportesService $exportacion,
     ) {}
 
     /**
@@ -98,25 +105,26 @@ class BitacoraAccesosService
      *
      * @throws ValidationException si hay más eventos de los que caben en el archivo
      */
-    public function exportar(int $residencialId, array $filtros, string $formato): array
+    public function exportar(User $usuario, array $filtros, string $formato): array
     {
+        $residencialId = (int) $usuario->residencial_id;
         $exportador = $this->exportador($formato);
         $consulta = $this->consulta($residencialId, $filtros);
         $totales = $this->bitacora->totales($residencialId, $consulta);
 
-        if (array_sum($totales) > self::MAXIMO_EXPORTACION) {
-            throw ValidationException::withMessages(['exportar' => 'Hay más de '.self::MAXIMO_EXPORTACION.' registros. Reduce el rango de fechas o agrega filtros para exportar.']);
-        }
+        $contenido = $this->exportacion->exportar($usuario, self::REPORTE, $formato, $filtros, array_sum($totales), function () use ($usuario, $residencialId, $filtros, $consulta, $totales, $exportador): string {
+            $eventos = array_map(
+                fn (array $evento): array => $this->enHoraLocal($evento),
+                $this->bitacora->todos($residencialId, $consulta, self::MAXIMO_EXPORTACION),
+            );
 
-        $eventos = array_map(
-            fn (array $evento): array => $this->enHoraLocal($evento),
-            $this->bitacora->todos($residencialId, $consulta, self::MAXIMO_EXPORTACION),
-        );
+            $bitacora = new BitacoraAccesos($this->nombresDeFiltros($residencialId, $filtros), $totales, $eventos);
 
-        $bitacora = new BitacoraAccesos($this->nombresDeFiltros($residencialId, $filtros), $totales, $eventos);
+            return $exportador->exportar($bitacora, $this->exportacion->encabezado($usuario));
+        });
 
         return [
-            'contenido' => $exportador->exportar($bitacora),
+            'contenido' => $contenido,
             'tipo' => $exportador->tipoContenido(),
             'nombre' => "bitacora-de-accesos-{$filtros['desde']}_{$filtros['hasta']}.".$exportador->extension(),
         ];

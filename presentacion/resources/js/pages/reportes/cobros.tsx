@@ -1,4 +1,4 @@
-import { Form, Head } from '@inertiajs/react';
+import { Form, Head, usePage } from '@inertiajs/react';
 import { FileSpreadsheet, FileText, Filter } from 'lucide-react';
 import ReporteCobrosController from '@/actions/Patronato/Presentacion/Controllers/ReporteCobrosController';
 import InputError from '@/components/input-error';
@@ -66,6 +66,8 @@ export default function ReporteCobros({
     filtros: Filtros;
     reporte: Reporte;
 }) {
+    const { errors } = usePage().props;
+
     // La exportación usa los mismos filtros que la pantalla
     const consulta = {
         cobrador: filtros.cobrador ?? undefined,
@@ -195,6 +197,7 @@ export default function ReporteCobros({
                         </a>
                     </Button>
                 </div>
+                <InputError message={errors.exportar} />
 
                 <div className="overflow-x-auto rounded-xl border">
                     <table className="w-full text-sm">
