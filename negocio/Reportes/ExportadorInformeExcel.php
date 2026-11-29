@@ -13,7 +13,7 @@ class ExportadorInformeExcel implements ExportadorInforme
 {
     public function __construct(private GeneradorHojaCalculo $generador) {}
 
-    public function exportar(InformeFinanciero $informe): string
+    public function exportar(InformeFinanciero $informe, EncabezadoReporte $encabezado): string
     {
         $resumen = [[$informe->titulo, null, null], ['Saldo inicial', null, (float) $informe->saldoInicial]];
 
@@ -52,7 +52,7 @@ class ExportadorInformeExcel implements ExportadorInforme
             ];
         }
 
-        return $this->generador->generar($hojas);
+        return $this->generador->generar([...$hojas, ...$encabezado->hoja()]);
     }
 
     public function tipoContenido(): string

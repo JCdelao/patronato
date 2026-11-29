@@ -145,6 +145,25 @@ beforeEach(function () {
             'hasta' => '2026-10-31',
             ...$rango,
         ]));
+
+    $this->excel = fn (array $rango = [], ?User $usuario = null, ?Vivienda $vivienda = null) => $this->actingAs($usuario ?? $this->secretario)
+        ->get(route('finanzas.estado-cuenta-pdf.excel', [
+            'vivienda' => ($vivienda ?? $this->casa)->id,
+            'desde' => '2026-09-10',
+            'hasta' => '2026-10-31',
+            ...$rango,
+        ]));
+
+    // PostgreSQL guarda la auditoría en jsonb, que reordena las claves; los valores y sus tipos no cambian
+    $ordenar = function (array $valor) use (&$ordenar): array {
+        // Las listas conservan su orden; solo se ordenan las claves de texto
+        if (! array_is_list($valor)) {
+            ksort($valor, SORT_STRING);
+        }
+
+        return array_map(fn (mixed $dato): mixed => is_array($dato) ? $ordenar($dato) : $dato, $valor);
+    };
+    $this->ordenado = $ordenar;
 });
 
 afterEach(fn () => Carbon::setTestNow());
@@ -578,4 +597,324 @@ test('a four year history is generated in less than five seconds', function () {
 
     expect(substr((string) $respuesta->getContent(), 0, 4))->toBe('%PDF')
         ->and($segundos)->toBeLessThan(5.0);
+});
+
+// Encabezado, límite y auditoría comunes
+
+test('the PDF says who generated it and when, in Honduras, keeping the issue date', function () {
+    // 03:30 en UTC del 21 todavía es el 20 en Honduras
+    Carbon::setTestNow('2026-11-21 03:30:00');
+    $this->secretario->forceFill(['name' => 'Sara Secretaria'])->save();
+
+    $espia = ($this->espia)();
+
+    ($this->descargar)()->assertOk()->assertHeader('Cache-Control', 'no-store, private');
+
+    $html = view($espia->vista, $espia->datos)->render();
+
+    expect($espia->datos['emitido'])->toBe('2026-11-20 21:30')
+        ->and($espia->datos['encabezado']->residencial)->toBe('Las Palmas')
+        ->and($espia->datos['encabezado']->generadoPor)->toBe('Sara Secretaria')
+        ->and($html)->toContain('Las Palmas')
+        ->and($html)->toContain('Generado por Sara Secretaria el 20 de noviembre de 2026, 21:30 (hora de Honduras)')
+        ->and($html)->not->toContain('Emitido el');
+});
+
+test('the PDF keeps only its historical audit action', function () {
+    ($this->espia)();
+
+    ($this->descargar)()->assertOk();
+
+    expect(Auditoria::query()->where('accion', 'estado_cuenta_pdf_generado')->count())->toBe(1)
+        ->and(Auditoria::query()->whereIn('accion', ['reporte_exportado', 'reporte_exportacion_rechazada'])->count())->toBe(0);
+});
+
+test('up to 2000 movements in the range are generated and 2001 are rejected and audited', function () {
+    // El rango ya tiene el cargo de octubre, el pago de septiembre y la corrección de octubre
+    $ajustes = fn (int $cantidad): array => array_fill(0, $cantidad, [
+        'residencial_id' => $this->residencial->id,
+        'vivienda_id' => $this->casa->id,
+        'tipo' => 'correccion',
+        'monto' => '1.00',
+        'fecha' => '2026-10-15',
+        'motivo' => 'Corrección de prueba',
+        'autorizado_por' => $this->tesorero->id,
+        'created_at' => now(),
+        'updated_at' => now(),
+    ]);
+
+    foreach (array_chunk($ajustes(1997), 500) as $bloque) {
+        DB::table('ajustes')->insert($bloque);
+    }
+
+    $espia = ($this->espia)();
+    ($this->descargar)()->assertOk();
+
+    expect($espia->datos['movimientos'])->toHaveCount(2000);
+
+    DB::table('ajustes')->insert($ajustes(1));
+    $espia = ($this->espia)();
+
+    $this->actingAs($this->secretario)
+        ->from(route('finanzas.estado-cuenta-pdf.index'))
+        ->get(route('finanzas.estado-cuenta-pdf.descargar', ['vivienda' => $this->casa->id, 'desde' => '2026-09-10', 'hasta' => '2026-10-31']))
+        ->assertRedirect(route('finanzas.estado-cuenta-pdf.index'))
+        ->assertSessionHasErrors(['exportar' => 'Hay más de 2000 registros. Reduce el rango de fechas o agrega filtros para exportar.']);
+
+    $rechazo = Auditoria::query()->where('accion', 'reporte_exportacion_rechazada')->sole();
+
+    expect($espia->vista)->toBeNull()
+        ->and($rechazo->residencial_id)->toBe($this->residencial->id)
+        ->and(($this->ordenado)($rechazo->valor_nuevo))->toBe(($this->ordenado)([
+            'reporte' => 'estado_cuenta',
+            'formato' => 'pdf',
+            'filtros' => ['vivienda_id' => $this->casa->id, 'desde' => '2026-09-10', 'hasta' => '2026-10-31'],
+            'registros' => 2001,
+            'maximo' => 2000,
+        ]))
+        ->and(Auditoria::query()->where('accion', 'estado_cuenta_pdf_generado')->count())->toBe(1);
+});
+
+test('generating the PDF only reads: no updates or deletes and a single audit insert', function () {
+    ($this->espia)();
+    $escrituras = [];
+
+    DB::listen(function ($consulta) use (&$escrituras) {
+        if (preg_match('/^\s*(insert|update|delete)\b/i', $consulta->sql) === 1) {
+            $escrituras[] = strtolower($consulta->sql);
+        }
+    });
+
+    ($this->descargar)()->assertOk();
+
+    expect($escrituras)->toHaveCount(1)
+        ->and($escrituras[0])->toStartWith('insert into "auditoria"');
+});
+
+// Excel
+
+test('the secretary, the treasurer and the president download the statement in Excel', function () {
+    foreach ([$this->secretario, $this->tesorero, $this->presidente] as $usuario) {
+        ($this->excel)([], $usuario)
+            ->assertOk()
+            ->assertHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+            ->assertHeader('Content-Disposition', 'attachment; filename="estado-de-cuenta-A-01-2026-09-10-2026-10-31.xlsx"')
+            ->assertHeader('Cache-Control', 'no-store, private');
+    }
+});
+
+test('the Excel has the same movements and balances as the PDF, as numbers', function () {
+    // Un ajuste con centavos para comprobar que no se pierden decimales
+    DB::table('ajustes')->insert([
+        'residencial_id' => $this->residencial->id,
+        'vivienda_id' => $this->casa->id,
+        'tipo' => 'correccion',
+        'monto' => '-12.34',
+        'fecha' => '2026-10-25',
+        'motivo' => 'Descuento por pronto pago',
+        'autorizado_por' => $this->tesorero->id,
+        'created_at' => now(),
+        'updated_at' => now(),
+    ]);
+
+    $espia = ($this->espia)();
+    ($this->descargar)()->assertOk();
+    $this->app->forgetInstance(GeneradorPdf::class);
+
+    $hojas = leerExcel((string) ($this->excel)()->assertOk()->getContent());
+
+    expect(array_keys($hojas))->toBe(['Estado de cuenta', 'Resumen', 'Datos del reporte'])
+        ->and($hojas['Estado de cuenta'][0])->toBe(['Fecha', 'Tipo', 'Descripción', 'Detalle', 'Debe (L)', 'Haber (L)', 'Saldo (L)'])
+        ->and(count($hojas['Estado de cuenta']) - 1)->toBe(count($espia->datos['movimientos']))
+        // Mismos movimientos, en el mismo orden y con el saldo que calculó el estado de cuenta
+        ->and(array_column(array_slice($hojas['Estado de cuenta'], 1), 0))->toBe(array_column($espia->datos['movimientos'], 'fecha'))
+        ->and(array_column(array_slice($hojas['Estado de cuenta'], 1), 6))->toEqual(array_map('floatval', array_column($espia->datos['movimientos'], 'saldo')))
+        ->and($hojas['Estado de cuenta'])->toEqual([
+            ['Fecha', 'Tipo', 'Descripción', 'Detalle', 'Debe (L)', 'Haber (L)', 'Saldo (L)'],
+            ['2026-09-15', 'Pago', 'Pago · Efectivo · Recibo N.º '.$espia->datos['movimientos'][0]['numero_recibo'], '', '', 500, 500],
+            ['2026-10-01', 'Cargo', 'Cuota mensual · Octubre de 2026', '', 500, '', 1000],
+            ['2026-10-20', 'Ajuste', 'Ajuste · '.$espia->datos['movimientos'][2]['concepto'], 'Corrección del recargo de octubre', '', 100, 900],
+            ['2026-10-25', 'Ajuste', 'Ajuste · '.$espia->datos['movimientos'][3]['concepto'], 'Descuento por pronto pago', '', 12.34, 887.66],
+        ])
+        ->and($hojas['Resumen'])->toEqual([
+            ['Dato', 'Valor'],
+            ['Vivienda', 'A-01'],
+            ['Responsable de pago', $espia->datos['vivienda']['responsable'] ?? 'Sin responsable de pago'],
+            ['Desde', '2026-09-10'],
+            ['Hasta', '2026-10-31'],
+            ['Saldo inicial del período (L)', (float) $espia->datos['saldo_inicial']],
+            ['Saldo final del período (L)', 887.66],
+            ['Saldo actual (L)', (float) $espia->datos['saldo_oficial']],
+        ])
+        ->and($espia->datos['saldo_final'])->toBe('887.66');
+
+    // Los montos son números, no textos
+    expect($hojas['Estado de cuenta'][4][5])->toBeFloat()
+        ->and($hojas['Estado de cuenta'][4][6])->toBeFloat()
+        ->and($hojas['Estado de cuenta'][2][4])->toBeNumeric()->not->toBeString();
+});
+
+test('the Excel only has the movements of the range', function () {
+    $hojas = leerExcel((string) ($this->excel)(['desde' => '2026-10-01', 'hasta' => '2026-10-31'])->getContent());
+
+    expect(array_column(array_slice($hojas['Estado de cuenta'], 1), 0))->toBe(['2026-10-01', '2026-10-20']);
+});
+
+test('the Excel ends with the data of the report in Honduras time', function () {
+    // 03:30 en UTC del 21 todavía es el 20 en Honduras
+    Carbon::setTestNow('2026-11-21 03:30:00');
+    $this->secretario->forceFill(['name' => 'Sara Secretaria'])->save();
+
+    $hojas = leerExcel((string) ($this->excel)()->assertOk()->getContent());
+
+    expect(array_key_last($hojas))->toBe('Datos del reporte')
+        ->and($hojas['Datos del reporte'])->toBe([
+            ['Dato', 'Valor'],
+            ['Residencial', 'Las Palmas'],
+            ['Generado por', 'Sara Secretaria'],
+            ['Fecha y hora de generación', '2026-11-20 21:30 (hora de Honduras)'],
+        ]);
+});
+
+test('the Excel is audited once as a report export and the PDF keeps only its historical action', function () {
+    ($this->excel)([], $this->tesorero)->assertOk();
+
+    $registro = Auditoria::query()->where('accion', 'reporte_exportado')->sole();
+
+    expect($registro->modulo)->toBe('reportes')
+        ->and($registro->user_id)->toBe($this->tesorero->id)
+        ->and($registro->residencial_id)->toBe($this->residencial->id)
+        ->and(($this->ordenado)($registro->valor_nuevo))->toBe(($this->ordenado)([
+            'reporte' => 'estado_cuenta',
+            'formato' => 'excel',
+            'filtros' => ['vivienda_id' => $this->casa->id, 'desde' => '2026-09-10', 'hasta' => '2026-10-31'],
+            'registros' => 3,
+        ]))
+        ->and(Auditoria::query()->where('accion', 'estado_cuenta_pdf_generado')->exists())->toBeFalse();
+
+    ($this->espia)();
+    ($this->descargar)([], $this->tesorero)->assertOk();
+
+    expect(Auditoria::query()->where('accion', 'estado_cuenta_pdf_generado')->count())->toBe(1)
+        ->and(Auditoria::query()->where('accion', 'reporte_exportado')->count())->toBe(1);
+});
+
+test('up to 2000 movements are exported to Excel and 2001 are rejected and audited', function () {
+    // El rango ya tiene tres movimientos; se completan 2000
+    $ajustes = fn (int $cantidad): array => array_fill(0, $cantidad, [
+        'residencial_id' => $this->residencial->id,
+        'vivienda_id' => $this->casa->id,
+        'tipo' => 'correccion',
+        'monto' => '1.00',
+        'fecha' => '2026-10-15',
+        'motivo' => 'Corrección de prueba',
+        'autorizado_por' => $this->tesorero->id,
+        'created_at' => now(),
+        'updated_at' => now(),
+    ]);
+
+    foreach (array_chunk($ajustes(1997), 500) as $bloque) {
+        DB::table('ajustes')->insert($bloque);
+    }
+
+    $hojas = leerExcel((string) ($this->excel)()->assertOk()->getContent());
+
+    expect($hojas['Estado de cuenta'])->toHaveCount(2001);
+
+    DB::table('ajustes')->insert($ajustes(1));
+
+    $this->actingAs($this->secretario)
+        ->from(route('finanzas.estado-cuenta-pdf.index'))
+        ->get(route('finanzas.estado-cuenta-pdf.excel', ['vivienda' => $this->casa->id, 'desde' => '2026-09-10', 'hasta' => '2026-10-31']))
+        ->assertRedirect(route('finanzas.estado-cuenta-pdf.index'))
+        ->assertSessionHasErrors(['exportar' => 'Hay más de 2000 registros. Reduce el rango de fechas o agrega filtros para exportar.']);
+
+    $rechazo = Auditoria::query()->where('accion', 'reporte_exportacion_rechazada')->sole();
+
+    expect(($this->ordenado)($rechazo->valor_nuevo))->toBe(($this->ordenado)([
+        'reporte' => 'estado_cuenta',
+        'formato' => 'excel',
+        'filtros' => ['vivienda_id' => $this->casa->id, 'desde' => '2026-09-10', 'hasta' => '2026-10-31'],
+        'registros' => 2001,
+        'maximo' => 2000,
+    ]))
+        ->and(Auditoria::query()->where('accion', 'reporte_exportado')->count())->toBe(1);
+});
+
+test('users without the permission cannot download the Excel', function (string $codigo) {
+    ($this->excel)([], ($this->usuario)($codigo))->assertForbidden();
+
+    expect(Auditoria::query()->where('accion', 'reporte_exportado')->exists())->toBeFalse();
+})->with(['fiscal', 'vocal', 'cobrador', 'guardia', 'residente', 'admin_tecnico']);
+
+test('guests are sent to the login instead of the Excel', function () {
+    $this->get(route('finanzas.estado-cuenta-pdf.excel', ['vivienda' => $this->casa->id, 'desde' => '2026-01-01', 'hasta' => '2026-11-20']))
+        ->assertRedirect(route('login'));
+});
+
+test('the Excel of a housing unit of another residencial is rejected', function () {
+    $ajena = ($this->vivienda)('Z-01', residencial: $this->otro);
+
+    ($this->excel)([], null, $ajena)->assertForbidden();
+
+    expect(Auditoria::query()->where('accion', 'reporte_exportado')->exists())->toBeFalse();
+});
+
+test('the Excel of an inactive housing unit is allowed', function () {
+    $inactiva = ($this->vivienda)('B-09', activa: false);
+    ($this->cargo)($inactiva, '2026-10-01');
+
+    $hojas = leerExcel((string) ($this->excel)([], null, $inactiva)->assertOk()->getContent());
+
+    expect($hojas['Estado de cuenta'])->toHaveCount(2)
+        ->and($hojas['Resumen'][1])->toBe(['Vivienda', 'B-09 (inactiva)']);
+});
+
+test('the dates of the Excel are validated like the PDF', function (array $rango, string $campo) {
+    ($this->excel)($rango)->assertSessionHasErrors($campo);
+
+    expect(Auditoria::query()->where('accion', 'reporte_exportado')->exists())->toBeFalse();
+})->with([
+    'inicial posterior a la final' => [['desde' => '2026-10-01', 'hasta' => '2026-09-01'], 'desde'],
+    'final en el futuro' => [['hasta' => '2026-11-21'], 'hasta'],
+    'sin fecha inicial' => [['desde' => ''], 'desde'],
+    'fecha inválida' => [['desde' => '2026-02-30'], 'desde'],
+]);
+
+test('downloading the Excel only reads: no updates or deletes and a single audit insert', function () {
+    $foto = fn (): array => collect(['cargos', 'pagos', 'pago_aplicaciones', 'ajustes', 'ingresos', 'cajas'])
+        ->mapWithKeys(fn (string $tabla): array => [$tabla => DB::table($tabla)->orderBy('id')->get()->map(fn ($fila) => (array) $fila)->all()])
+        ->all();
+
+    $antes = $foto();
+    $escrituras = [];
+
+    DB::listen(function ($consulta) use (&$escrituras) {
+        if (preg_match('/^\s*(insert|update|delete)\b/i', $consulta->sql) === 1) {
+            $escrituras[] = strtolower($consulta->sql);
+        }
+    });
+
+    ($this->excel)()->assertOk();
+
+    expect($escrituras)->toHaveCount(1)
+        ->and($escrituras[0])->toStartWith('insert into "auditoria"')
+        ->and($foto())->toBe($antes);
+});
+
+test('the real PDF still works next to the Excel', function () {
+    $respuesta = ($this->descargar)()->assertOk()->assertHeader('Content-Type', 'application/pdf');
+
+    expect(substr((string) $respuesta->getContent(), 0, 4))->toBe('%PDF');
+});
+
+test('the portal has no Excel route and the resident cannot use the administrative one', function () {
+    $nombres = collect(app('router')->getRoutes()->getRoutes())
+        ->map(fn ($ruta): string => (string) $ruta->getName())
+        ->filter(fn (string $nombre): bool => str_starts_with($nombre, 'portal.') && str_contains($nombre, 'excel'))
+        ->all();
+
+    expect($nombres)->toBe([]);
+
+    ($this->excel)([], ($this->usuario)('residente'))->assertForbidden();
 });

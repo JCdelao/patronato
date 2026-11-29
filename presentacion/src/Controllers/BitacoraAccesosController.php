@@ -5,6 +5,7 @@ namespace Patronato\Presentacion\Controllers;
 use Inertia\Inertia;
 use Inertia\Response;
 use Patronato\Negocio\Services\BitacoraAccesosService;
+use Patronato\Persistencia\Models\User;
 use Patronato\Presentacion\Requests\FiltrarBitacoraAccesosRequest;
 use Symfony\Component\HttpFoundation\Response as RespuestaHttp;
 
@@ -41,11 +42,10 @@ class BitacoraAccesosController extends Controller
      */
     public function exportar(FiltrarBitacoraAccesosRequest $request, string $formato): RespuestaHttp
     {
-        $archivo = $this->bitacora->exportar(
-            (int) $request->user()->residencial_id,
-            $request->filtros($this->bitacora->fechasPredeterminadas()),
-            $formato,
-        );
+        /** @var User $usuario */
+        $usuario = $request->user();
+
+        $archivo = $this->bitacora->exportar($usuario, $request->filtros($this->bitacora->fechasPredeterminadas()), $formato);
 
         return response($archivo['contenido'], 200, [
             'Content-Type' => $archivo['tipo'],

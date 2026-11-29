@@ -2,6 +2,7 @@
 
 namespace Patronato\Persistencia\Repositorios;
 
+use Illuminate\Database\Eloquent\Builder;
 use Patronato\Persistencia\Models\Pago;
 
 /**
@@ -19,15 +20,7 @@ class ReporteCobrosRepositorio
      */
     public function cobrosEnEfectivo(array $filtros): array
     {
-        $filas = Pago::query()
-            ->join('cajas', 'cajas.id', '=', 'pagos.caja_id')
-            ->join('users', 'users.id', '=', 'cajas.cobrador_id')
-            ->join('viviendas', 'viviendas.id', '=', 'pagos.vivienda_id')
-            ->where('pagos.forma_pago', Pago::EFECTIVO)
-            ->when($filtros['cobrador_id'] !== null, fn ($query) => $query->where('cajas.cobrador_id', $filtros['cobrador_id']))
-            ->when($filtros['desde'] !== null, fn ($query) => $query->whereDate('pagos.fecha_pago', '>=', $filtros['desde']))
-            ->when($filtros['hasta'] !== null, fn ($query) => $query->whereDate('pagos.fecha_pago', '<=', $filtros['hasta']))
-            ->when($filtros['estado_caja'] !== null, fn ($query) => $query->where('cajas.estado', $filtros['estado_caja']))
+        $filas = $this->cobros($filtros)
             ->orderBy('users.name')
             ->orderBy('pagos.fecha_pago')
             ->orderBy('pagos.id')
@@ -61,5 +54,34 @@ class ReporteCobrosRepositorio
         }
 
         return $resultado;
+    }
+
+    /**
+     * Cantidad de cobros que trae el detalle con los mismos filtros, sin cargarlos
+     *
+     * @param  array{cobrador_id: int|null, desde: string|null, hasta: string|null, estado_caja: string|null}  $filtros
+     */
+    public function contar(array $filtros): int
+    {
+        return $this->cobros($filtros)->count();
+    }
+
+    /**
+     * Cobros en efectivo con su caja, cobrador y vivienda, y los filtros aplicados
+     *
+     * @param  array{cobrador_id: int|null, desde: string|null, hasta: string|null, estado_caja: string|null}  $filtros
+     * @return Builder<Pago>
+     */
+    private function cobros(array $filtros): Builder
+    {
+        return Pago::query()
+            ->join('cajas', 'cajas.id', '=', 'pagos.caja_id')
+            ->join('users', 'users.id', '=', 'cajas.cobrador_id')
+            ->join('viviendas', 'viviendas.id', '=', 'pagos.vivienda_id')
+            ->where('pagos.forma_pago', Pago::EFECTIVO)
+            ->when($filtros['cobrador_id'] !== null, fn ($query) => $query->where('cajas.cobrador_id', $filtros['cobrador_id']))
+            ->when($filtros['desde'] !== null, fn ($query) => $query->whereDate('pagos.fecha_pago', '>=', $filtros['desde']))
+            ->when($filtros['hasta'] !== null, fn ($query) => $query->whereDate('pagos.fecha_pago', '<=', $filtros['hasta']))
+            ->when($filtros['estado_caja'] !== null, fn ($query) => $query->where('cajas.estado', $filtros['estado_caja']));
     }
 }

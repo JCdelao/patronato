@@ -12,7 +12,7 @@ interface ExportadorBitacora
     /**
      * Contenido del archivo
      */
-    public function exportar(BitacoraAccesos $bitacora): string;
+    public function exportar(BitacoraAccesos $bitacora, EncabezadoReporte $encabezado): string;
 
     /**
      * Tipo MIME del archivo

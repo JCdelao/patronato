@@ -2,6 +2,7 @@
 
 namespace Patronato\Negocio\Services;
 
+use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use Patronato\Negocio\Reportes\ConstructorInformeFinanciero;
 use Patronato\Negocio\Reportes\ExportadorInforme;
@@ -22,6 +23,11 @@ class InformeFinancieroService
      */
     public const FORMATOS = ['pdf', 'excel'];
 
+    /**
+     * Nombre del reporte en la auditoría de exportaciones
+     */
+    public const REPORTE = 'informe_financiero';
+
     public function __construct(
         private InformeFinancieroRepositorio $movimientos,
         private ConfiguracionService $configuracion,
@@ -30,6 +36,7 @@ class InformeFinancieroService
         private AuditoriaService $auditoria,
         private ExportadorInformePdf $pdf,
         private ExportadorInformeExcel $excel,
+        private ExportacionReportesService $exportacion,
     ) {}
 
     /**
@@ -113,17 +120,31 @@ class InformeFinancieroService
      *
      * @param  array{tipo: string, anio: int, mes: int}  $periodo
      * @return array{contenido: string, tipo: string, nombre: string}
+     *
+     * @throws ValidationException si el informe tiene más filas de las que caben en el archivo
      */
     public function exportar(User $usuario, array $periodo, string $formato): array
     {
         $exportador = $this->exportador($formato);
-        $informe = $this->generar($usuario, $periodo);
         $sufijo = $periodo['tipo'] === ConstructorInformeFinanciero::ANUAL
             ? (string) $periodo['anio']
             : sprintf('%04d-%02d', $periodo['anio'], $periodo['mes']);
 
+        // Solo trae sumas agrupadas: el límite se revisa con las filas del archivo, antes de generarlo
+        $informe = $this->generar($usuario, $periodo);
+        $filas = count($informe->ingresos) + count($informe->egresos) + count($informe->meses);
+
+        $contenido = $this->exportacion->exportar(
+            $usuario,
+            self::REPORTE,
+            $formato,
+            $periodo,
+            $filas,
+            fn (): string => $exportador->exportar($informe, $this->exportacion->encabezado($usuario)),
+        );
+
         return [
-            'contenido' => $exportador->exportar($informe),
+            'contenido' => $contenido,
             'tipo' => $exportador->tipoContenido(),
             'nombre' => "informe-financiero-{$sufijo}.".$exportador->extension(),
         ];

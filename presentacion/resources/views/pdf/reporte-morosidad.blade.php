@@ -28,6 +28,8 @@
     </style>
 </head>
 <body>
+    @include('pdf.partials.encabezado-reporte')
+
     <h1>Reporte de morosidad</h1>
     <div class="filtros">
         {{ $reporte->residencial }} · Al {{ $fecha($reporte->fechaCorte) }}

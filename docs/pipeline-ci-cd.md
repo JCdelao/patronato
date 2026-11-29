@@ -57,17 +57,18 @@ Cada historia terminada tiene su propio paso en CI, así GitHub muestra cuál pa
 | HU-05 · Recuperar la contraseña | `Identidad/RecuperarPasswordTest`, `Auth/PasswordResetTest` | 12 |
 | HU-06 · Administrar cuentas de usuario | `Identidad/CuentasTest`, `Identidad/PasswordTemporalTest` | 28 |
 | HU-07 · Configurar permisos por rol | `Identidad/PermisosTest` | 15 |
-| HU-08 · Consultar la bitácora de auditoría | `Identidad/BitacoraTest` | 17 |
+| HU-08 · Consultar la bitácora de auditoría | `Identidad/BitacoraTest` | 31 |
 | HU-09 · Respaldar y restaurar la base de datos | `Plataforma/RespaldosTest` | 7 |
 | HU-10 · Registrar viviendas | `Padron/ViviendasTest`, `Padron/ViviendasInactivasTest` | 21 |
 | HU-11 · Registrar residentes | `Padron/ResidentesTest` | 13 |
 | HU-12 · Buscar vecinos y viviendas | Pruebas de búsqueda de `Padron` (`--filter=search`) | 6 |
 | HU-28 · Aplicar pagos a los períodos pendientes | `Finanzas/AplicacionPagosTest`, `Finanzas/SaldoAFavorTest` | 43 |
 | HU-29 · Registrar un ajuste autorizado | `Finanzas/AjustesTest` | 43 |
-| HU-30 · Generar el estado de cuenta en PDF | `Finanzas/EstadoCuentaPdfTest` | 39 |
-| HU-52 · Consultar mi estado de cuenta | `Portal/EstadoCuentaPortalTest` | 33 |
-| HU-56 · Consultar el reporte de morosidad | `Reportes/ReporteMorosidadTest` | 21 |
-| HU-57 · Consultar el reporte de recaudación | `Reportes/ReporteRecaudacionTest` | 39 |
+| HU-30 · Generar el estado de cuenta en PDF | `Finanzas/EstadoCuentaPdfTest` | 65 |
+| HU-52 · Consultar mi estado de cuenta | `Portal/EstadoCuentaPortalTest` | 35 |
+| HU-56 · Consultar el reporte de morosidad | `Reportes/ReporteMorosidadTest` | 26 |
+| HU-57 · Consultar el reporte de recaudación | `Reportes/ReporteRecaudacionTest` | 52 |
+| HU-58 · Exportar reportes | `Reportes/ExportacionReportesTest`, `Reportes/ReporteTransferenciasTest`, `Reportes/ReporteGastosTest`, `Reportes/ReporteInventarioTest`, `Reportes/ReporteVecinosSaldosTest`, `Reportes/MenuReportesTest` | 151 |
 | Base del sistema | `Unit`, `Settings`, `DashboardTest` y el resto de `Auth` | 28 |
 
 Los archivos están en `presentacion/tests/Feature`. Las pruebas de HU-12 también forman parte de HU-10. Sin contarlas dos veces, los pasos suman las 201 pruebas del proyecto.

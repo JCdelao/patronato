@@ -503,3 +503,31 @@ test('a failed PDF download returns to the statement with the error of each fiel
         ->where('errors.desde', 'La fecha inicial no puede ser posterior a la final.')
         ->missing('errors.hasta'));
 });
+
+test('the PDF of the portal names the resident account that generated it, in Honduras time', function () {
+    // 03:30 en UTC del 21 todavía es el 20 en Honduras
+    Carbon::setTestNow('2026-11-21 03:30:00');
+    $this->rosa->forceFill(['name' => 'Rosa Vecina'])->save();
+
+    $espia = ($this->espia)();
+
+    ($this->descargar)()->assertOk()->assertHeader('Cache-Control', 'no-store, private');
+
+    $html = view('pdf.estado-cuenta', $espia->datos)->render();
+
+    expect($espia->datos['encabezado']->generadoPor)->toBe('Rosa Vecina')
+        ->and($espia->datos['encabezado']->residencial)->toBe($this->residencial->nombre)
+        ->and($html)->toContain('Generado por Rosa Vecina el 20 de noviembre de 2026, 21:30 (hora de Honduras)')
+        ->and(Auditoria::query()->withoutGlobalScopes()->where('accion', 'estado_cuenta_pdf_generado')->sole()->user_id)->toBe($this->rosa->id)
+        ->and(Auditoria::query()->withoutGlobalScopes()->where('accion', 'reporte_exportado')->count())->toBe(0);
+});
+
+test('the portal has no Excel export of the statement', function () {
+    $this->actingAs($this->rosa)
+        ->get("/portal/estado-de-cuenta/{$this->casa->id}/excel")
+        ->assertNotFound();
+
+    expect(collect(app('router')->getRoutes()->getRoutes())
+        ->filter(fn ($ruta): bool => str_starts_with($ruta->uri(), 'portal/') && str_contains($ruta->uri(), 'excel'))
+        ->all())->toBe([]);
+});

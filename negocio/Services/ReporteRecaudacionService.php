@@ -2,9 +2,14 @@
 
 namespace Patronato\Negocio\Services;
 
+use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
+use Patronato\Negocio\Reportes\ExportadorRecaudacion;
+use Patronato\Negocio\Reportes\ExportadorRecaudacionExcel;
+use Patronato\Negocio\Reportes\ExportadorRecaudacionPdf;
 use Patronato\Negocio\Reportes\ReporteRecaudacion;
 use Patronato\Persistencia\Models\Pago;
+use Patronato\Persistencia\Models\User;
 use Patronato\Persistencia\Repositorios\CajaRepositorio;
 use Patronato\Persistencia\Repositorios\RecaudacionRepositorio;
 
@@ -30,6 +35,16 @@ class ReporteRecaudacionService
     public const AGRUPACIONES = [self::POR_DIA, self::POR_MES, self::POR_ANIO];
 
     /**
+     * Formatos de exportación disponibles
+     */
+    public const FORMATOS = ['pdf', 'excel'];
+
+    /**
+     * Nombre del reporte en la auditoría de exportaciones
+     */
+    public const REPORTE = 'recaudacion';
+
+    /**
      * Estados que esperan la verificación de tesorería, en el orden en que se muestran
      */
     private const PENDIENTES = [Pago::PENDIENTE_VERIFICACION, Pago::REPORTADO_POR_VECINO];
@@ -43,6 +58,9 @@ class ReporteRecaudacionService
         private RecaudacionRepositorio $pagos,
         private CajaRepositorio $cajas,
         private PeriodoService $periodos,
+        private ExportadorRecaudacionPdf $pdf,
+        private ExportadorRecaudacionExcel $excel,
+        private ExportacionReportesService $exportacion,
     ) {}
 
     /**
@@ -142,6 +160,50 @@ class ReporteRecaudacionService
             ],
             sinEfecto: $this->porEstado($sinEfecto),
         );
+    }
+
+    /**
+     * Elige el exportador del formato pedido
+     */
+    public function exportador(string $formato): ExportadorRecaudacion
+    {
+        return match ($formato) {
+            'pdf' => $this->pdf,
+            'excel' => $this->excel,
+            default => throw new InvalidArgumentException("Formato no disponible: {$formato}"),
+        };
+    }
+
+    /**
+     * Archivo del reporte con el mismo resultado que la pantalla, en el formato pedido
+     *
+     * El límite cuenta las filas por período del archivo, después del cálculo: no limita
+     * los pagos que el cálculo carga en memoria, que son los mismos que usa la pantalla.
+     *
+     * @param  array{desde: string, hasta: string, cobrador_id: int|null, agrupacion: string}  $filtros
+     * @return array{contenido: string, tipo: string, nombre: string}
+     *
+     * @throws ValidationException si el reporte tiene más períodos de los que caben en el archivo
+     */
+    public function exportar(User $usuario, array $filtros, string $formato): array
+    {
+        $exportador = $this->exportador($formato);
+        $reporte = $this->generar((int) $usuario->residencial_id, $filtros);
+
+        $contenido = $this->exportacion->exportar(
+            $usuario,
+            self::REPORTE,
+            $formato,
+            $filtros,
+            count($reporte->periodos),
+            fn (): string => $exportador->exportar($reporte, $this->exportacion->encabezado($usuario)),
+        );
+
+        return [
+            'contenido' => $contenido,
+            'tipo' => $exportador->tipoContenido(),
+            'nombre' => "recaudacion-{$filtros['desde']}_{$filtros['hasta']}.".$exportador->extension(),
+        ];
     }
 
     /**

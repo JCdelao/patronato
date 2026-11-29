@@ -101,16 +101,52 @@ class AuditoriaRepositorio
      */
     public function paginar(int $residencialId, array $filtros, int $porPagina): LengthAwarePaginator
     {
-        return $this->delResidencial($residencialId)
+        return $this->filtrados($residencialId, $filtros)
             ->with('usuario:id,name')
+            ->orderByDesc('id')
+            ->paginate($porPagina)
+            ->withQueryString();
+    }
+
+    /**
+     * Cantidad de registros con los mismos filtros, sin cargarlos
+     *
+     * @param  array{desde: CarbonInterface|null, hasta: CarbonInterface|null, user_id: int|null, modulo: string|null, accion: string|null}  $filtros
+     */
+    public function contar(int $residencialId, array $filtros): int
+    {
+        return $this->filtrados($residencialId, $filtros)->count();
+    }
+
+    /**
+     * Registros con los mismos filtros y en el mismo orden que la pantalla, hasta el límite
+     *
+     * Quien llama cuenta antes, así que el límite nunca deja registros fuera.
+     *
+     * @param  array{desde: CarbonInterface|null, hasta: CarbonInterface|null, user_id: int|null, modulo: string|null, accion: string|null}  $filtros
+     * @return Collection<int, Auditoria>
+     */
+    public function todos(int $residencialId, array $filtros, int $limite): Collection
+    {
+        return $this->filtrados($residencialId, $filtros)
+            ->with('usuario:id,name')
+            ->orderByDesc('id')
+            ->limit($limite)
+            ->get();
+    }
+
+    /**
+     * @param  array{desde: CarbonInterface|null, hasta: CarbonInterface|null, user_id: int|null, modulo: string|null, accion: string|null}  $filtros
+     * @return Builder<Auditoria>
+     */
+    private function filtrados(int $residencialId, array $filtros): Builder
+    {
+        return $this->delResidencial($residencialId)
             ->when($filtros['desde'], fn (Builder $query, CarbonInterface $fecha) => $query->where('created_at', '>=', $fecha))
             ->when($filtros['hasta'], fn (Builder $query, CarbonInterface $fecha) => $query->where('created_at', '<=', $fecha))
             ->when($filtros['user_id'], fn (Builder $query, int $id) => $query->where('user_id', $id))
             ->when($filtros['modulo'], fn (Builder $query, string $valor) => $query->where('modulo', $valor))
-            ->when($filtros['accion'], fn (Builder $query, string $valor) => $query->where('accion', $valor))
-            ->orderByDesc('id')
-            ->paginate($porPagina)
-            ->withQueryString();
+            ->when($filtros['accion'], fn (Builder $query, string $valor) => $query->where('accion', $valor));
     }
 
     /**

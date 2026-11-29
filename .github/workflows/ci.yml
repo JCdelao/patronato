@@ -293,6 +293,13 @@ jobs:
         if: ${{ !cancelled() && steps.configurar.outcome == 'success' }}
         run: php artisan test tests/Feature/Reportes/ReporteRecaudacionTest.php
 
+      - name: Pruebas HU-58 · Exportar reportes
+        if: ${{ !cancelled() && steps.configurar.outcome == 'success' }}
+        run: >-
+          php artisan test tests/Feature/Reportes/ExportacionReportesTest.php tests/Feature/Reportes/ReporteTransferenciasTest.php
+          tests/Feature/Reportes/ReporteGastosTest.php tests/Feature/Reportes/ReporteInventarioTest.php
+          tests/Feature/Reportes/ReporteVecinosSaldosTest.php tests/Feature/Reportes/MenuReportesTest.php
+
       - name: Pruebas de los datos de demostración
         if: ${{ !cancelled() && steps.configurar.outcome == 'success' }}
         run: php artisan test tests/Feature/DemostracionSeederTest.php

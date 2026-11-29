@@ -30,6 +30,8 @@
     </style>
 </head>
 <body>
+    @include('pdf.partials.encabezado-reporte')
+
     <h1>Cobros en efectivo por cobrador</h1>
     <div class="filtros">
         Del {{ $fecha($reporte->filtros['desde']) }} al {{ $fecha($reporte->filtros['hasta']) }}

@@ -23,6 +23,8 @@
     </style>
 </head>
 <body>
+    @include('pdf.partials.encabezado-reporte')
+
     <h1>Bitácora de accesos</h1>
     <div class="filtros">
         Del {{ $fecha($filtros['desde']) }} al {{ $fecha($filtros['hasta']) }}

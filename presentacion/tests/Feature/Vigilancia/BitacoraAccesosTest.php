@@ -5,7 +5,9 @@ use Database\Seeders\RolesSeeder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Inertia\Testing\AssertableInertia;
+use Patronato\Negocio\Contratos\GeneradorPdf;
 use Patronato\Negocio\Services\BitacoraAccesosService;
+use Patronato\Persistencia\Models\Auditoria;
 use Patronato\Persistencia\Models\Guardia;
 use Patronato\Persistencia\Models\MedioEntrada;
 use Patronato\Persistencia\Models\Residencial;
@@ -126,6 +128,17 @@ beforeEach(function () {
     $this->filas = fn ($respuesta): array => collect($respuesta->viewData('page')['props']['eventos']['data'])
         ->map(fn (array $evento): string => $evento['tipo'].' '.($evento['visitante'] ?? $evento['categoria']))
         ->all();
+
+    // PostgreSQL guarda la auditoría en jsonb, que reordena las claves; los valores y sus tipos no cambian
+    $ordenar = function (array $valor) use (&$ordenar): array {
+        // Las listas conservan su orden; solo se ordenan las claves de texto
+        if (! array_is_list($valor)) {
+            ksort($valor, SORT_STRING);
+        }
+
+        return array_map(fn (mixed $dato): mixed => is_array($dato) ? $ordenar($dato) : $dato, $valor);
+    };
+    $this->ordenado = $ordenar;
 });
 
 test('the president sees the entries, exits and incidents of the last week, newest first', function () {
@@ -308,4 +321,143 @@ test('new residentials include the unauthorized entry incident type', function (
         ->where('residencial_id', $this->otro->id)
         ->where('nombre', 'Ingreso no autorizado')
         ->exists())->toBeTrue();
+});
+
+// Encabezado, límite y auditoría comunes
+
+test('the exported files carry the residential, the user and the Honduras date and time', function () {
+    // 03:30 en UTC del 23 todavía es el 22 en Honduras
+    $this->travelTo(CarbonImmutable::parse('2026-11-23 03:30:00', 'UTC'));
+    $this->presidente->forceFill(['name' => 'Presidenta Flores'])->save();
+
+    $generador = new class implements GeneradorPdf
+    {
+        public string $html = '';
+
+        public function generar(string $vista, array $datos): string
+        {
+            $this->html = view($vista, $datos)->render();
+
+            return '%PDF-simulado';
+        }
+    };
+
+    $this->app->instance(GeneradorPdf::class, $generador);
+
+    $this->actingAs($this->presidente)->get(route('vigilancia.bitacora.exportar', ['formato' => 'pdf']))->assertOk();
+
+    expect($generador->html)->toContain('Las Palmas')
+        ->toContain('Generado por Presidenta Flores el 22 de noviembre de 2026, 21:30 (hora de Honduras)');
+
+    $hojas = leerExcel((string) $this->actingAs($this->presidente)
+        ->get(route('vigilancia.bitacora.exportar', ['formato' => 'excel']))
+        ->assertHeader('Cache-Control', 'no-store, private')
+        ->getContent());
+
+    expect(array_keys($hojas))->toBe(['Bitácora', 'Resumen', 'Datos del reporte'])
+        ->and($hojas['Datos del reporte'])->toBe([
+            ['Dato', 'Valor'],
+            ['Residencial', 'Las Palmas'],
+            ['Generado por', 'Presidenta Flores'],
+            ['Fecha y hora de generación', '2026-11-22 21:30 (hora de Honduras)'],
+        ]);
+});
+
+test('each export is audited with the report, format, filters and number of events', function () {
+    $this->actingAs($this->presidente)
+        ->get(route('vigilancia.bitacora.exportar', ['formato' => 'pdf', 'turno' => 'noche']))
+        ->assertOk();
+
+    $registro = Auditoria::query()->where('accion', 'reporte_exportado')->sole();
+
+    expect($registro->modulo)->toBe('reportes')
+        ->and($registro->user_id)->toBe($this->presidente->id)
+        ->and($registro->residencial_id)->toBe($this->residencial->id)
+        ->and(($this->ordenado)($registro->valor_nuevo))->toBe(($this->ordenado)([
+            'reporte' => 'bitacora_accesos',
+            'formato' => 'pdf',
+            'filtros' => [
+                'desde' => '2026-11-16',
+                'hasta' => '2026-11-22',
+                'tipo' => null,
+                'turno' => 'noche',
+                'guardia_id' => null,
+                'vivienda_id' => null,
+                'medio_entrada_id' => null,
+            ],
+            'registros' => 2,
+        ]));
+});
+
+test('up to 2000 events are exported and 2001 are rejected and audited', function () {
+    $tipo = TipoIncidencia::query()->withoutGlobalScopes()->where('residencial_id', $this->residencial->id)->value('id');
+
+    $rondas = fn (int $desde, int $hasta): array => array_map(fn (int $numero): array => [
+        'residencial_id' => $this->residencial->id,
+        'tipo_incidencia_id' => $tipo,
+        'guardia_id' => $this->carlos->id,
+        'descripcion' => "Ronda {$numero}",
+        'ocurrida_en' => '2026-11-20 12:00:00',
+        'urgente' => false,
+    ], range($desde, $hasta));
+
+    // Ya hay 5 eventos en la última semana; se completan 2000
+    foreach (array_chunk($rondas(1, 1995), 500) as $bloque) {
+        DB::table('incidencias')->insert($bloque);
+    }
+
+    $hojas = leerExcel((string) $this->actingAs($this->presidente)
+        ->get(route('vigilancia.bitacora.exportar', ['formato' => 'excel']))
+        ->assertOk()
+        ->getContent());
+
+    expect($hojas['Bitácora'])->toHaveCount(2001);
+
+    DB::table('incidencias')->insert($rondas(1996, 1996));
+
+    foreach (['pdf', 'excel'] as $formato) {
+        $this->actingAs($this->presidente)
+            ->from(route('vigilancia.bitacora.index'))
+            ->get(route('vigilancia.bitacora.exportar', ['formato' => $formato]))
+            ->assertRedirect(route('vigilancia.bitacora.index'))
+            ->assertSessionHasErrors(['exportar' => 'Hay más de 2000 registros. Reduce el rango de fechas o agrega filtros para exportar.']);
+    }
+
+    $rechazos = Auditoria::query()->where('accion', 'reporte_exportacion_rechazada')->orderBy('id')->get();
+
+    expect($rechazos->pluck('valor_nuevo.formato')->all())->toBe(['pdf', 'excel'])
+        ->and($rechazos->pluck('valor_nuevo.registros')->all())->toBe([2001, 2001])
+        ->and(Auditoria::query()->where('accion', 'reporte_exportado')->count())->toBe(1);
+});
+
+test('exporting the log only reads: no updates or deletes and a single audit insert', function () {
+    $antes = [DB::table('visitas')->get()->toArray(), DB::table('incidencias')->get()->toArray()];
+    $escrituras = [];
+
+    DB::listen(function ($consulta) use (&$escrituras) {
+        if (preg_match('/^\s*(insert|update|delete)\b/i', $consulta->sql) === 1) {
+            $escrituras[] = strtolower($consulta->sql);
+        }
+    });
+
+    $this->actingAs($this->presidente)->get(route('vigilancia.bitacora.exportar', ['formato' => 'excel']))->assertOk();
+
+    expect($escrituras)->toHaveCount(1)
+        ->and($escrituras[0])->toStartWith('insert into "auditoria"')
+        ->and([DB::table('visitas')->get()->toArray(), DB::table('incidencias')->get()->toArray()])->toEqual($antes);
+});
+
+test('the exported log only counts events of the residential of the user', function () {
+    ($this->incidencia)(($this->guardia)('Luis Rivera', $this->otro), 'Ruido', '2026-11-22 15:00:00', 'Incidente ajeno');
+
+    $hojas = leerExcel((string) $this->actingAs($this->presidente)
+        ->get(route('vigilancia.bitacora.exportar', ['formato' => 'excel']))
+        ->getContent());
+
+    $registro = Auditoria::query()->where('accion', 'reporte_exportado')->sole();
+
+    expect($hojas['Bitácora'])->toHaveCount(6)
+        ->and(array_column($hojas['Bitácora'], 8))->not->toContain('Incidente ajeno')
+        ->and($registro->valor_nuevo['registros'])->toBe(5)
+        ->and($registro->residencial_id)->toBe($this->residencial->id);
 });

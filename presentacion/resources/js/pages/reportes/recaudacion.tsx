@@ -1,5 +1,5 @@
-import { Form, Head } from '@inertiajs/react';
-import { Filter } from 'lucide-react';
+import { Form, Head, usePage } from '@inertiajs/react';
+import { FileSpreadsheet, FileText, Filter } from 'lucide-react';
 import ReporteRecaudacionController from '@/actions/Patronato/Presentacion/Controllers/ReporteRecaudacionController';
 import EstadoPago from '@/components/finanzas/estado-pago';
 import InputError from '@/components/input-error';
@@ -126,7 +126,16 @@ export default function ReporteRecaudacion({
     filtros: Filtros;
     reporte: Reporte;
 }) {
+    const { errors } = usePage().props;
     const conCobrador = filtros.cobrador !== null;
+
+    // La exportación usa los mismos filtros que la pantalla
+    const consulta = {
+        desde: filtros.desde,
+        hasta: filtros.hasta,
+        cobrador: filtros.cobrador ?? undefined,
+        agrupar: filtros.agrupar,
+    };
 
     return (
         <>
@@ -232,6 +241,32 @@ export default function ReporteRecaudacion({
                         </>
                     )}
                 </Form>
+
+                <div className="flex flex-wrap gap-2">
+                    <Button asChild variant="outline">
+                        <a
+                            href={ReporteRecaudacionController.exportar.url(
+                                { formato: 'pdf' },
+                                { query: consulta },
+                            )}
+                        >
+                            <FileText />
+                            Exportar PDF
+                        </a>
+                    </Button>
+                    <Button asChild variant="outline">
+                        <a
+                            href={ReporteRecaudacionController.exportar.url(
+                                { formato: 'excel' },
+                                { query: consulta },
+                            )}
+                        >
+                            <FileSpreadsheet />
+                            Exportar Excel
+                        </a>
+                    </Button>
+                </div>
+                <InputError message={errors.exportar} />
 
                 <dl className="grid gap-3 sm:grid-cols-3">
                     <Dato

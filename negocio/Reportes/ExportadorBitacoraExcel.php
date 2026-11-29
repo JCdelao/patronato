@@ -11,7 +11,7 @@ class ExportadorBitacoraExcel implements ExportadorBitacora
 {
     public function __construct(private GeneradorHojaCalculo $generador) {}
 
-    public function exportar(BitacoraAccesos $bitacora): string
+    public function exportar(BitacoraAccesos $bitacora, EncabezadoReporte $encabezado): string
     {
         $eventos = [];
 
@@ -52,6 +52,7 @@ class ExportadorBitacoraExcel implements ExportadorBitacora
                     ['Incidencias', $bitacora->totales['incidencia']],
                 ],
             ],
+            ...$encabezado->hoja(),
         ]);
     }
 

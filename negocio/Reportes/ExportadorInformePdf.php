@@ -11,9 +11,9 @@ class ExportadorInformePdf implements ExportadorInforme
 {
     public function __construct(private GeneradorPdf $generador) {}
 
-    public function exportar(InformeFinanciero $informe): string
+    public function exportar(InformeFinanciero $informe, EncabezadoReporte $encabezado): string
     {
-        return $this->generador->generar('pdf.informe-financiero', ['informe' => $informe]);
+        return $this->generador->generar('pdf.informe-financiero', ['informe' => $informe, 'encabezado' => $encabezado]);
     }
 
     public function tipoContenido(): string

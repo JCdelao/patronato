@@ -3,12 +3,14 @@
 namespace Patronato\Negocio\Services;
 
 use Carbon\CarbonImmutable;
+use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use Patronato\Negocio\Reportes\ConstructorReporteCobros;
 use Patronato\Negocio\Reportes\ExportadorExcel;
 use Patronato\Negocio\Reportes\ExportadorPdf;
 use Patronato\Negocio\Reportes\ExportadorReporte;
 use Patronato\Negocio\Reportes\ReporteCobros;
+use Patronato\Persistencia\Models\User;
 use Patronato\Persistencia\Repositorios\CajaRepositorio;
 use Patronato\Persistencia\Repositorios\ReporteCobrosRepositorio;
 
@@ -23,6 +25,11 @@ class ReporteCobrosService
     public const FORMATOS = ['pdf', 'excel'];
 
     /**
+     * Nombre del reporte en la auditoría de exportaciones
+     */
+    public const REPORTE = 'cobros';
+
+    /**
      * Zona horaria de las fechas predeterminadas
      */
     private const ZONA_LOCAL = 'America/Tegucigalpa';
@@ -32,6 +39,7 @@ class ReporteCobrosService
         private CajaRepositorio $cajas,
         private ExportadorPdf $pdf,
         private ExportadorExcel $excel,
+        private ExportacionReportesService $exportacion,
     ) {}
 
     /**
@@ -96,15 +104,25 @@ class ReporteCobrosService
      *
      * @param  array{cobrador_id: int|null, desde: string|null, hasta: string|null, estado_caja: string|null, agrupacion: string}  $filtros
      * @return array{contenido: string, tipo: string, nombre: string}
+     *
+     * @throws ValidationException si hay más cobros de los que caben en el archivo
      */
-    public function exportar(array $filtros, string $formato): array
+    public function exportar(User $usuario, array $filtros, string $formato): array
     {
         $exportador = $this->exportador($formato);
-        $reporte = $this->generar($filtros);
         $periodo = implode('_', array_filter([$filtros['desde'], $filtros['hasta']]));
 
+        $contenido = $this->exportacion->exportar(
+            $usuario,
+            self::REPORTE,
+            $formato,
+            $filtros,
+            $this->cobros->contar($filtros),
+            fn (): string => $exportador->exportar($this->generar($filtros), $this->exportacion->encabezado($usuario)),
+        );
+
         return [
-            'contenido' => $exportador->exportar($reporte),
+            'contenido' => $contenido,
             'tipo' => $exportador->tipoContenido(),
             'nombre' => 'cobros-por-cobrador'.($periodo === '' ? '' : "-{$periodo}").'.'.$exportador->extension(),
         ];

@@ -1,5 +1,5 @@
 import { Head, Link, router, usePage } from '@inertiajs/react';
-import { FileDown, Search, X } from 'lucide-react';
+import { FileDown, FileSpreadsheet, Search, X } from 'lucide-react';
 import { useRef } from 'react';
 import EstadoCuentaPdfController from '@/actions/Patronato/Presentacion/Controllers/EstadoCuentaPdfController';
 import InputError from '@/components/input-error';
@@ -193,10 +193,25 @@ function Rango({
                     período.
                 </p>
 
-                <Button className="h-12 w-full text-base">
-                    <FileDown />
-                    Descargar PDF
-                </Button>
+                <div className="grid gap-3 sm:grid-cols-2">
+                    <Button className="h-12 w-full text-base">
+                        <FileDown />
+                        Descargar PDF
+                    </Button>
+                    {/* Mismo formulario y mismas fechas, enviado a la ruta del Excel */}
+                    <Button
+                        type="submit"
+                        variant="outline"
+                        className="h-12 w-full text-base"
+                        formAction={EstadoCuentaPdfController.excel.url(
+                            vivienda.id,
+                        )}
+                    >
+                        <FileSpreadsheet />
+                        Descargar Excel
+                    </Button>
+                </div>
+                <InputError message={errors.exportar} />
             </form>
         </div>
     );

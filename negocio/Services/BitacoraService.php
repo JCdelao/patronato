@@ -67,22 +67,44 @@ class BitacoraService
         'cuenta_receptora' => 'Cuenta receptora',
     ];
 
+    /**
+     * Datos personales y bancarios que la bitácora guarda y que un archivo exportado no muestra
+     */
+    public const PROTEGIDOS = ['identidad', 'telefono', 'correo', 'email', 'correos', 'numero_referencia', 'cuenta_receptora'];
+
+    /**
+     * Partes del nombre de un dato que indican una credencial
+     */
+    private const CREDENCIALES = ['password', 'contrasena', 'token', 'secret', 'credencial'];
+
+    public const DATO_PROTEGIDO = 'Dato protegido';
+
     public function __construct(private AuditoriaRepositorio $auditoria) {}
 
     /**
      * Prepara los registros para que se lean sin conocer la base de datos
      *
+     * La pantalla los muestra completos; un archivo exportado pide ocultar los datos protegidos.
+     *
      * @param  Collection<int, Auditoria>  $registros
      * @return array<int, array{referencia: string|null, cambios: list<array{campo: string, antes: string|null, despues: string|null}>}>
      */
-    public function presentar(Collection $registros): array
+    public function presentar(Collection $registros, bool $protegerDatos = false): array
     {
         $nombres = $this->nombres($registros);
 
         return $registros->mapWithKeys(fn (Auditoria $registro) => [$registro->id => [
             'referencia' => $this->referencia($registro, $nombres),
-            'cambios' => $this->cambios($registro, $nombres),
+            'cambios' => $this->cambios($registro, $nombres, $protegerDatos),
         ]])->all();
+    }
+
+    /**
+     * Indica si un dato se oculta en los archivos exportados
+     */
+    public static function esProtegido(string $campo): bool
+    {
+        return in_array($campo, self::PROTEGIDOS, true) || Str::contains(Str::lower($campo), self::CREDENCIALES);
     }
 
     /**
@@ -127,7 +149,7 @@ class BitacoraService
      * @param  array<string, array<int, string>>  $nombres
      * @return list<array{campo: string, antes: string|null, despues: string|null}>
      */
-    private function cambios(Auditoria $registro, array $nombres): array
+    private function cambios(Auditoria $registro, array $nombres, bool $protegerDatos = false): array
     {
         $antes = $registro->valor_anterior ?? [];
         $despues = $registro->valor_nuevo ?? [];
@@ -141,6 +163,12 @@ class BitacoraService
             // Omite los datos que estaban vacíos antes y después
             if ($valorAntes === null && $valorDespues === null) {
                 continue;
+            }
+
+            // El dato aparece para saber que cambió, pero sin su valor
+            if ($protegerDatos && self::esProtegido((string) $campo)) {
+                $valorAntes = $valorAntes === null ? null : self::DATO_PROTEGIDO;
+                $valorDespues = $valorDespues === null ? null : self::DATO_PROTEGIDO;
             }
 
             $cambios[] = [

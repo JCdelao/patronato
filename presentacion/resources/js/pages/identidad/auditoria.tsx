@@ -1,9 +1,11 @@
-import { Form, Head, Link } from '@inertiajs/react';
+import { Form, Head, Link, usePage } from '@inertiajs/react';
+import { FileSpreadsheet, FileText } from 'lucide-react';
 import AuditoriaController from '@/actions/Patronato/Presentacion/Controllers/AuditoriaController';
 import TablaCambios, {
     textoAccion,
 } from '@/components/identidad/tabla-cambios';
 import type { Cambio } from '@/components/identidad/tabla-cambios';
+import InputError from '@/components/input-error';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -92,6 +94,17 @@ export default function Auditoria({
     acciones: string[];
     filtros: Filtros;
 }) {
+    const { errors } = usePage().props;
+
+    // La exportación usa los mismos filtros que la pantalla
+    const consulta = {
+        desde: filtros.desde ?? undefined,
+        hasta: filtros.hasta ?? undefined,
+        user_id: filtros.user_id ?? undefined,
+        modulo: filtros.modulo ?? undefined,
+        accion: filtros.accion ?? undefined,
+    };
+
     return (
         <>
             <Head title="Auditoría" />
@@ -158,6 +171,32 @@ export default function Auditoria({
                     />
                     <Button>Filtrar</Button>
                 </Form>
+
+                <div className="flex flex-wrap gap-2">
+                    <Button asChild variant="outline">
+                        <a
+                            href={AuditoriaController.exportar.url(
+                                { formato: 'pdf' },
+                                { query: consulta },
+                            )}
+                        >
+                            <FileText />
+                            Exportar PDF
+                        </a>
+                    </Button>
+                    <Button asChild variant="outline">
+                        <a
+                            href={AuditoriaController.exportar.url(
+                                { formato: 'excel' },
+                                { query: consulta },
+                            )}
+                        >
+                            <FileSpreadsheet />
+                            Exportar Excel
+                        </a>
+                    </Button>
+                </div>
+                <InputError message={errors.exportar} />
 
                 {registros.data.length === 0 ? (
                     <p className="rounded-2xl border bg-card p-8 text-center text-muted-foreground">
