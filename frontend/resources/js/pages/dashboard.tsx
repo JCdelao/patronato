@@ -6,12 +6,14 @@ export default function Dashboard() {
 
     return (
         <>
-            <Head title="Panel" />
+            <Head title="Inicio" />
             <div className="space-y-2 p-6 md:p-10">
-                <h1 className="text-4xl font-bold tracking-tight">Panel</h1>
+                <h1 className="text-4xl font-bold tracking-tight">
+                    Hola, {auth.user.name}
+                </h1>
                 <p className="text-lg text-muted-foreground">
                     {auth.user.residencial_id || auth.esAdminPlataforma
-                        ? 'Los indicadores del patronato aparecerán aquí.'
+                        ? 'Elige una opción del menú para empezar.'
                         : 'Tu cuenta todavía no está asignada a un residencial. Pide a la Junta Directiva que te dé acceso.'}
                 </p>
             </div>
@@ -22,7 +24,7 @@ export default function Dashboard() {
 Dashboard.layout = {
     breadcrumbs: [
         {
-            title: 'Panel',
+            title: 'Inicio',
             href: dashboard(),
         },
     ],

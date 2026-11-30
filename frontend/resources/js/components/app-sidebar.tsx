@@ -23,7 +23,6 @@ import {
     IdCard,
     Inbox,
     Landmark,
-    LayoutGrid,
     MessageSquareText,
     PiggyBank,
     QrCode,
@@ -113,7 +112,6 @@ export function AppSidebar() {
 
     // Solo se muestran las opciones que el usuario puede usar, agrupadas por tema
     const opciones: (Opcion | Grupo)[] = [
-        { title: 'Panel', href: dashboard(), icon: LayoutGrid, visible: true },
         {
             title: 'Mi estado de cuenta',
             href: PortalEstadoCuentaController.index(),
