@@ -31,7 +31,7 @@ jobs:
 
     defaults:
       run:
-        working-directory: presentacion
+        working-directory: frontend
 
     steps:
       - name: Descargar el código
@@ -71,11 +71,11 @@ jobs:
         working-directory: .
         run: |
           mkdir public
-          cp -r presentacion/public/. public/
-          printf '%s\n' '<?php' '' "require __DIR__.'/../presentacion/public/index.php';" > public/index.php
-          zip -r -q -y "patronato-$VERSION.zip" presentacion negocio persistencia base-de-datos scripts public \
-            -x 'presentacion/node_modules/*' 'presentacion/tests/*' 'presentacion/public/storage' 'presentacion/public/hot' \
-               'presentacion/.env' 'presentacion/.env.*' 'base-de-datos/*.sqlite' '*/.git*'
+          cp -r frontend/public/. public/
+          printf '%s\n' '<?php' '' "require __DIR__.'/../frontend/public/index.php';" > public/index.php
+          zip -r -q -y "patronato-$VERSION.zip" frontend backend persistencia base-de-datos scripts public \
+            -x 'frontend/node_modules/*' 'frontend/tests/*' 'frontend/public/storage' 'frontend/public/hot' \
+               'frontend/.env' 'frontend/.env.*' 'base-de-datos/*.sqlite' '*/.git*'
 
       - name: Publicar en App Service
         uses: azure/webapps-deploy@v3

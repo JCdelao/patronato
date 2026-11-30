@@ -4,21 +4,21 @@ El sistema se organiza en cuatro capas, cada una en su carpeta. Cada capa solo u
 
 | Capa          | Carpeta          | Qué hace                                                                                      |
 | ------------- | ---------------- | --------------------------------------------------------------------------------------------- |
-| Presentación  | `presentacion/`  | Muestra las pantallas, recibe las solicitudes, valida los datos y llama a la capa de negocio |
-| Negocio       | `negocio/`       | Aplica las reglas del patronato: permisos, cobros, cuotas, auditoría                          |
+| Frontend      | `frontend/`      | Muestra las pantallas, recibe las solicitudes, valida los datos y llama al backend           |
+| Backend       | `backend/`       | Aplica las reglas del patronato: permisos, cobros, cuotas, auditoría                          |
 | Persistencia  | `persistencia/`  | Lee y guarda los datos: modelos y repositorios                                                |
 | Base de datos | `base-de-datos/` | Migraciones, seeders, fábricas y scripts de PostgreSQL 18                                     |
 
-`presentacion/` es la aplicación Laravel: ahí están `composer.json`, `package.json`, `artisan`,
+`frontend/` es la aplicación Laravel: ahí están `composer.json`, `package.json`, `artisan`,
 las rutas, la configuración y las pruebas. Las otras tres carpetas se cargan desde ella.
 
-El espacio de nombres sigue la carpeta: `negocio/Services/CobroService.php` es
-`Patronato\Negocio\Services\CobroService`, y `presentacion/src/Controllers/CobroController.php` es
-`Patronato\Presentacion\Controllers\CobroController`.
+El espacio de nombres sigue la carpeta: `backend/Services/CobroService.php` es
+`Patronato\Backend\Services\CobroService`, y `frontend/src/Controllers/CobroController.php` es
+`Patronato\Frontend\Controllers\CobroController`.
 
 ## Carpetas
 
-**presentacion/**
+**frontend/**
 
 - `resources/js/`: pantallas de React (`pages/`) y sus componentes.
 - `src/Controllers/`: un controlador por pantalla o recurso.
@@ -28,7 +28,7 @@ El espacio de nombres sigue la carpeta: `negocio/Services/CobroService.php` es
 - `app/Providers/`: conecta las capas con Laravel y Fortify.
 - `tests/`: las pruebas de todo el sistema.
 
-**negocio/**
+**backend/**
 
 - `Services/`: las reglas de cada funcionalidad.
 - `Permisos/`: las estrategias para calcular los permisos de un usuario.
@@ -56,11 +56,11 @@ El espacio de nombres sigue la carpeta: `negocio/Services/CobroService.php` es
 
 ## Reglas
 
-- Presentación llama a los servicios de Negocio. No usa repositorios ni consulta modelos.
-- Negocio llama a los repositorios. No escribe consultas ni usa `DB`, `Cache` o `Process`.
-- Persistencia no conoce a Negocio ni a Presentación.
+- Frontend llama a los servicios de Backend. No usa repositorios ni consulta modelos.
+- Backend llama a los repositorios. No escribe consultas ni usa `DB`, `Cache` o `Process`.
+- Persistencia no conoce a Backend ni a Frontend.
 - Los modelos se pueden pasar entre capas para leer sus datos, pero solo un repositorio los guarda o los borra.
-- Las validaciones `Rule::unique` y `Rule::exists` de los formularios son de Laravel y se pueden usar en Presentación.
+- Las validaciones `Rule::unique` y `Rule::exists` de los formularios son de Laravel y se pueden usar en Frontend.
 - Toda consulta se filtra por `residencial_id`.
 
-`presentacion/tests/Unit/ArquitecturaTest.php` revisa estas reglas en cada ejecución del CI.
+`frontend/tests/Unit/ArquitecturaTest.php` revisa estas reglas en cada ejecución del CI.

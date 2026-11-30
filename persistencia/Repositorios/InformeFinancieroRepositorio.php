@@ -40,7 +40,7 @@ class InformeFinancieroRepositorio
     }
 
     /**
-     * Totales de cada día con movimientos entre dos fechas; el negocio los agrupa por mes
+     * Totales de cada día con movimientos entre dos fechas; el backend los agrupa por mes
      *
      * @return array{ingresos: array<string, string>, egresos: array<string, string>}
      */

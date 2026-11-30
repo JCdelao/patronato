@@ -3,7 +3,7 @@
 set -euo pipefail
 
 raiz=/home/site/wwwroot
-app="${raiz}/presentacion"
+app="${raiz}/frontend"
 datos=/home/patronato/storage
 
 # Nginx sirve la carpeta public de Laravel

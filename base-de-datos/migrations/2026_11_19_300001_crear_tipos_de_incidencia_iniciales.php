@@ -2,7 +2,7 @@
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Support\Facades\DB;
-use Patronato\Negocio\Services\TipoIncidenciaService;
+use Patronato\Backend\Services\TipoIncidenciaService;
 
 return new class extends Migration
 {

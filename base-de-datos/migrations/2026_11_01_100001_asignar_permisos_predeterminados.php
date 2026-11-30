@@ -2,7 +2,7 @@
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Support\Facades\DB;
-use Patronato\Negocio\Services\PermisoService;
+use Patronato\Backend\Services\PermisoService;
 
 return new class extends Migration
 {

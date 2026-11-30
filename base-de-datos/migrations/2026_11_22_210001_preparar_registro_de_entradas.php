@@ -4,7 +4,7 @@ use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
-use Patronato\Negocio\Services\MedioEntradaService;
+use Patronato\Backend\Services\MedioEntradaService;
 
 return new class extends Migration
 {
