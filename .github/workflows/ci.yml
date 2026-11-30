@@ -16,7 +16,7 @@ concurrency:
 
 defaults:
   run:
-    working-directory: presentacion
+    working-directory: frontend
 
 jobs:
   verificar:
@@ -57,7 +57,7 @@ jobs:
         run: npm run build
 
       - name: Revisar estilo de PHP
-        run: vendor/bin/pint --test . ../negocio ../persistencia ../base-de-datos
+        run: vendor/bin/pint --test . ../backend ../persistencia ../base-de-datos
 
       - name: Análisis estático de PHP
         run: vendor/bin/phpstan analyse --no-progress --memory-limit=1G
@@ -316,7 +316,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: frontend
-          path: presentacion/public/build
+          path: frontend/public/build
           retention-days: 7
 
   base-de-datos:
